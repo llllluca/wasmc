@@ -6,10 +6,10 @@
  */
 /*
  * wasmc/wasmc.h - The wasmc library: WASM 1.0 module -> WAMR AOT file for
- * RV32IM.
+ * RV32IMC.
  *
  * One call, wasmc_compile(), decodes, validates and compiles a module into
- * a WAMR AOT file (format version 5) with RV32IM soft-float code.
+ * a WAMR AOT file (format version 5) with RV32IMC soft-float code.
  *
  * The library allocates nothing itself: it asks the caller for memory,
  * through the callbacks of a struct wasmc_allocator, as it goes, and only
@@ -30,9 +30,12 @@
  * WASMC_OPT_*; 0 means the defaults: every runtime check enabled, nothing
  * printed.
  *
- * The first three change the generated code. %WASMC_OPT_DUMP_IR and
- * %WASMC_OPT_STATS are host debugging aids: they work only in builds with
- * -DIR_ENABLE_DUMP, and are silently ignored in the others.
+ * %WASMC_OPT_NO_BOUNDS_CHECKS, %WASMC_OPT_NO_AUX_STACK_CHECK,
+ * %WASMC_OPT_LONG_BRANCHES, %WASMC_OPT_NO_RVC, %WASMC_OPT_STRESS_REGS and
+ * %WASMC_OPT_NO_FWD_CJUMPS change the generated code.
+ * %WASMC_OPT_DUMP_IR, %WASMC_OPT_STATS and %WASMC_OPT_RVC_STATS are host
+ * debugging aids: they work only in builds with -DIR_ENABLE_DUMP, and are
+ * silently ignored in the others.
  */
 
 /** define WASMC_OPT_NO_BOUNDS_CHECKS - No software memory bounds checks. */
@@ -62,6 +65,36 @@
  * (-DIR_ENABLE_DUMP).
  */
 #define WASMC_OPT_STATS (1U << 4)
+
+/**
+ * define WASMC_OPT_NO_RVC - No compressed instructions: RV32IM code instead
+ * of RV32IMC, for cores without the C extension.
+ */
+#define WASMC_OPT_NO_RVC (1U << 5)
+
+/**
+ * define WASMC_OPT_RVC_STATS - Print to stdout why instructions were not
+ * compressed: by kind and reason, and the registers that kept them 32-bit
+ * (-DIR_ENABLE_DUMP).
+ */
+#define WASMC_OPT_RVC_STATS (1U << 6)
+
+/**
+ * define WASMC_OPT_STRESS_REGS - Allocate from very few registers, the a0-a5
+ * pairs swapped (testing): many spills, many values in the registers that
+ * the calls and some sequences overwrite, and 64-bit results in a1:a0.
+ * Correct but slower code.
+ */
+#define WASMC_OPT_STRESS_REGS (1U << 7)
+
+/**
+ * define WASMC_OPT_NO_FWD_CJUMPS - Compress only the jumps and branches to
+ * targets already emitted (testing, diagnostics). The forward ones rely on
+ * the sizing pass being an upper bound of the real one; should a change
+ * ever break that, a function would fail with %WASMC_ERR_CODE_TOO_LARGE
+ * (never compile wrong), and this option tells whether that is the cause.
+ */
+#define WASMC_OPT_NO_FWD_CJUMPS (1U << 8)
 
 /**
  * typedef wasmc_resize_fn - One region of a struct wasmc_allocator.
@@ -179,7 +212,8 @@ typedef struct {
  * @res: filled with the result, also on failure; may be NULL.
  *
  * Decodes, validates and compiles the module in [@wasm, @wasm + @wasm_len)
- * into a WAMR AOT file (format version 5) with RV32IM code, in one pass.
+ * into a WAMR AOT file (format version 5) with RV32IMC code (RV32IM with
+ * %WASMC_OPT_NO_RVC), in one pass.
  *
  * The work blocks hold the validator's stacks, then the data of one
  * function at a time and the data the AOT writer keeps for the whole

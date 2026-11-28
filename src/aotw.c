@@ -8,6 +8,8 @@
 #include "aotw.h"
 #include "leb128.h"
 #include "rv32.h"
+#include "rvc.h"
+#include "rvc_stats.h"
 #include "wamr_abi.h"
 #include "wasm_decode.h"
 #include "wasmc/error.h"
@@ -148,6 +150,7 @@ static void put16(aotw_t *writer, uint32_t val)
 
 static void put32_at(uint8_t *ptr, uint32_t val)
 {
+#pragma GCC unroll 4
     for (unsigned i = 0; i < sizeof val; i++) {
         ptr[i] = (uint8_t)(val >> (CHAR_BIT * i));
     }
@@ -993,7 +996,7 @@ static wasmc_err_t find_memory_ops(aotw_t *writer)
 /* ------------------------------------------------------------------------ */
 
 wasmc_err_t aotw_begin(aotw_t *writer, const wdec_module_t *mod,
-                       const wasmc_allocator *mem, void *module_data)
+                       const wasmc_allocator *mem, void *module_data, bool rvc)
 {
     wasmc_err_t err;
     uint32_t import_globals;
@@ -1001,6 +1004,7 @@ wasmc_err_t aotw_begin(aotw_t *writer, const wdec_module_t *mod,
     memset(writer, 0, sizeof *writer); /* no buffer yet: room() grows it */
     writer->m = mod;
     writer->mem = mem;
+    writer->rvc = rvc;
     writer->ndefined = wdec_defined_func_count(mod);
     writer->nimported_funcs = wdec_imported_func_count(mod);
     writer->nglobals =
@@ -1036,7 +1040,7 @@ wasmc_err_t aotw_begin(aotw_t *writer, const wdec_module_t *mod,
         put16(writer, AOT_E_TYPE_REL);
         put16(writer, AOT_E_MACHINE_RISCV);
         put32(writer, AOT_E_VERSION);
-        put32(writer, AOT_E_FLAGS_RV32_SOFT);
+        put32(writer, AOT_E_FLAGS_RV32_SOFT | (rvc ? AOT_EF_RISCV_RVC : 0U));
         put64(writer, 0); /* feature flags: WASM 1.0 only */
         put64(writer, 0); /* reserved */
         put_bytes(writer, arch, sizeof arch);
@@ -1062,9 +1066,19 @@ wasmc_err_t aotw_begin(aotw_t *writer, const wdec_module_t *mod,
     return writer->err;
 }
 
+/* aligns the code to 4 bytes: with RVC it may end at 2 mod 4, padded with a
+ * c.nop, which is never executed */
+static void align_code(aotw_t *writer)
+{
+    if (writer->pos & 2U) {
+        put16(writer, RVC_NOP);
+    }
+    align(writer, 4);
+}
+
 void aotw_func_begin(aotw_t *writer)
 {
-    align(writer, 4);
+    align_code(writer);
     if (writer->err) {
         return;
     }
@@ -1112,6 +1126,106 @@ static void dry_site(aotw_t *writer, uint32_t *chain)
         *chain = AOTW_CHAIN_PENDING | aotw_code_pos(writer);
     }
     writer->pos += 4;
+}
+
+static void put_insn16(aotw_t *writer, uint16_t half);
+
+static uint16_t read16(const aotw_t *writer, uint32_t code_off)
+{
+    const uint8_t *ptr = writer->buf + writer->code_start + code_off;
+    return (uint16_t)get_le(ptr, ptr + sizeof(uint16_t), sizeof(uint16_t));
+}
+
+/* Points the jal or branch at `site` to `target`; returns its old offset,
+ * the link to the previous site of its chain (0: the last), or sets
+ * WASMC_ERR_CODE_TOO_LARGE (then returns 0). */
+static int32_t relink32(aotw_t *writer, uint32_t site, uint32_t target)
+{
+    const uint32_t insn = aotw_read32(writer, site);
+    const int branch = rv_is_branch(insn);
+    const int64_t delta = (int64_t)target - site;
+    if (delta != (int32_t)delta || !(branch ? rv_fits_branch((int32_t)delta) :
+                                              rv_fits_jal((int32_t)delta))) {
+        writer->err = WASMC_ERR_CODE_TOO_LARGE;
+        return 0;
+    }
+    aotw_patch32(writer, site,
+                 branch ? rv_b_set_off(insn, (int32_t)delta) :
+                          rv_jal(rv_jal_rd(insn), (int32_t)delta));
+    return branch ? rv_b_off(insn) : rv_jal_off(insn);
+}
+
+/* Points the compressed jump or branch at `site` to `target`; returns its
+ * old offset, the link to the previous site of its chain (0: the last), or
+ * sets WASMC_ERR_CODE_TOO_LARGE (then returns 0). */
+static int32_t relink16(aotw_t *writer, uint32_t site, uint32_t target)
+{
+    uint8_t *ptr = writer->buf + writer->code_start + site;
+    const uint16_t half = read16(writer, site);
+    const int64_t delta = (int64_t)target - site;
+    if (!(rvc_is_cb(half) ? rvc_fits_cb(delta) : rvc_fits_cj(delta))) {
+        writer->err = WASMC_ERR_CODE_TOO_LARGE;
+        return 0;
+    }
+    const uint16_t patched = rvc_jump_set_off(half, (int32_t)delta);
+    ptr[0] = (uint8_t)patched;
+    ptr[1] = (uint8_t)(patched >> CHAR_BIT);
+    return rvc_jump_off(half);
+}
+
+/* the offset from `site` to the target of a bound chain, or to the last
+ * site of a pending one (0 if empty: the end of the chain) */
+static int64_t chain_delta(uint32_t chain, uint32_t site)
+{
+    if (!(chain & AOTW_CHAIN_PENDING)) {
+        return (int64_t)chain - site;
+    }
+    if (chain == AOTW_CHAIN_EMPTY) {
+        return 0;
+    }
+    return (int64_t)(chain & ~AOTW_CHAIN_PENDING) - site;
+}
+
+void aotw_jump_c(aotw_t *writer, uint32_t *chain, unsigned dst, bool fwd_short)
+{
+    const uint32_t site = aotw_code_pos(writer);
+    const bool bound = !(*chain & AOTW_CHAIN_PENDING);
+    const bool can = writer->rvc && (dst == RV_ZERO || dst == RV_RA);
+    if (!writer->err && !writer->dry && can && (bound || fwd_short)) {
+        const int64_t delta = chain_delta(*chain, site);
+        if (rvc_fits_cj(delta)) {
+            put_insn16(writer, rvc_j(dst == RV_RA, (int32_t)delta));
+            if (!bound) {
+                *chain = AOTW_CHAIN_PENDING | site;
+            }
+            return;
+        }
+    }
+    aotw_jump(writer, chain, dst);
+}
+
+void aotw_branch_c(aotw_t *writer, uint32_t *chain, uint32_t insn,
+                   bool fwd_short)
+{
+    const uint32_t site = aotw_code_pos(writer);
+    const bool bound = !(*chain & AOTW_CHAIN_PENDING);
+    const unsigned funct3 = (insn >> RV_POS_FUNCT3) & 7U;
+    const unsigned rs1 = (insn >> RV_POS_RS1) & RV_REG_MASK;
+    const unsigned rs2 = (insn >> RV_POS_RS2) & RV_REG_MASK;
+    const bool can = writer->rvc && rs2 == RV_ZERO && rvc_is_reg_p(rs1) &&
+                     (funct3 == RV_F3_BEQ || funct3 == RV_F3_BNE);
+    if (!writer->err && !writer->dry && can && (bound || fwd_short)) {
+        const int64_t delta = chain_delta(*chain, site);
+        if (rvc_fits_cb(delta)) {
+            put_insn16(writer,
+                       rvc_bz(funct3 == RV_F3_BNE, rs1, (int32_t)delta));
+            if (!bound) {
+                *chain = AOTW_CHAIN_PENDING | site;
+            }
+            return;
+        }
+    }
+    aotw_branch(writer, chain, insn);
 }
 
 void aotw_jump(aotw_t *writer, uint32_t *chain, unsigned dst)
@@ -1182,21 +1296,12 @@ void aotw_bind(aotw_t *writer, uint32_t *chain)
         (*chain & AOTW_CHAIN_PENDING)) {
         uint32_t site = *chain & ~AOTW_CHAIN_PENDING;
         for (;;) {
-            uint32_t insn = aotw_read32(writer, site);
-            int branch = rv_is_branch(insn);
-            int32_t link = branch ? rv_b_off(insn) : rv_jal_off(insn);
-            int64_t delta = (int64_t)target - site;
-            if (delta != (int32_t)delta ||
-                !(branch ? rv_fits_branch((int32_t)delta) :
-                           rv_fits_jal((int32_t)delta))) {
-                writer->err = WASMC_ERR_CODE_TOO_LARGE;
-                return;
-            }
-            aotw_patch32(writer, site,
-                         branch ? rv_b_set_off(insn, (int32_t)delta) :
-                                  rv_jal(rv_jal_rd(insn), (int32_t)delta));
-            if (!link) {
-                break;
+            /* compressed sites: aotw_jump_c(), aotw_branch_c() */
+            const int32_t link = rvc_is_jump(read16(writer, site)) ?
+                                     relink16(writer, site, target) :
+                                     relink32(writer, site, target);
+            if (!link || writer->err) {
+                break; /* the last site, or an error */
             }
             site = (uint32_t)((int32_t)site + link);
         }
@@ -1216,10 +1321,12 @@ void aotw_call(aotw_t *writer, uint32_t def_idx)
         writer->pos += 4;
         return;
     } /* the module's chains are not touched */
-    aotw_jump(writer, &writer->func_off[def_idx], RV_RA);
+    /* an earlier function within reach: c.jal; a later one is a 32-bit
+     * placeholder, bound by its aotw_func_begin() */
+    aotw_jump_c(writer, &writer->func_off[def_idx], RV_RA, false);
 }
 
-void aotw_emit32(aotw_t *writer, uint32_t insn)
+static void put_insn32(aotw_t *writer, uint32_t insn)
 {
     if (writer->dry) {
         writer->pos += 4;
@@ -1232,6 +1339,47 @@ void aotw_emit32(aotw_t *writer, uint32_t insn)
         put32_at(writer->buf + writer->pos, insn);
     }
     writer->pos += 4;
+}
+
+static void put_insn16(aotw_t *writer, uint16_t half)
+{
+    if (writer->dry) {
+        writer->pos += 2;
+        return;
+    }
+    if (writer->err) {
+        return;
+    }
+    if (room(writer, 2)) {
+        writer->buf[writer->pos] = (uint8_t)half;
+        writer->buf[writer->pos + 1] = (uint8_t)(half >> CHAR_BIT);
+    }
+    writer->pos += 2;
+}
+
+void aotw_emit32(aotw_t *writer, uint32_t insn)
+{
+#ifdef IR_ENABLE_DUMP
+    if (writer->stats && !writer->dry) {
+        writer->stats->fixed++;
+    }
+#endif
+    put_insn32(writer, insn);
+}
+
+void aotw_emit(aotw_t *writer, uint32_t insn)
+{
+    uint16_t half;
+#ifdef IR_ENABLE_DUMP
+    if (writer->stats && !writer->dry) {
+        rvc_stats_add(writer->stats, insn);
+    }
+#endif
+    if (!writer->rvc || !rvc_compress(insn, &half)) {
+        put_insn32(writer, insn);
+        return;
+    }
+    put_insn16(writer, half);
 }
 
 void aotw_reloc(aotw_t *writer, uint32_t code_off, uint32_t type,
@@ -1413,7 +1561,7 @@ wasmc_err_t aotw_end(aotw_t *writer, uint32_t *out_size)
     if (!writer->err && writer->next_func != writer->ndefined) {
         writer->err = WASMC_ERR_INVALID_ARG;
     }
-    align(writer, 4);
+    align_code(writer);
     section_end(writer, writer->text_size_pos);
 
     wasmc_err_t err = write_function_section(writer);

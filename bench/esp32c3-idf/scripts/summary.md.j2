@@ -145,4 +145,29 @@ The modules are C benchmarks compiled to WebAssembly by `suites/build.sh`
   `__data_end` exported, so that wamrc and wasmc can shrink the linear
   memory to what the module uses.
 
+{% if wamrc %}
+### How wamrc compiled them
+
+For the wamrc AOT mode, each module on the host is compiled with:
+
+```
+{{ wamrc.cmd }}
+```
+
+The options it leaves out keep wamrc's defaults{% if wamrc.version %} ({{ wamrc.version }}){% endif %}:
+
+{% if wamrc.opt_level %}
+- `--opt-level={{ wamrc.opt_level }}`: LLVM's `-O{{ wamrc.opt_level }}`, optimized for speed, with
+  loop unrolling and vectorization on. It explains most of the gap in size
+  between wamrc's AOT files and wasmc's, which are optimized for size.
+{% endif %}
+{% if wamrc.size_level %}
+- `--size-level={{ wamrc.size_level }}`: despite the name, WAMR uses it only to choose
+  LLVM's code model ({{ "small" if wamrc.size_level == "3" else "level " ~ wamrc.size_level }}); it is not `-Os`, and wamrc has
+  no option to optimize for size.
+{% endif %}
+- Bounds checks on linear memory accesses: on, in software (the default
+  on 32-bit targets), as in wasmc.
+
+{% endif %}
 This document was generated on {{ generated }} by `scripts/summary.py`.

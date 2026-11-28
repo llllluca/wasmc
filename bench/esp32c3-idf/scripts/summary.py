@@ -564,16 +564,22 @@ def comparisons(flat):
     if speed:
         out.append(f"wasmc AOT vs interpreter: **{num(geomean(speed), 1)}× faster** "
                    f"(run time, geometric mean of {count(len(speed))})")
-    vs = ratios("wasmc", "wamrc", "run_us")
+    vs = ratios("wamrc", "wasmc", "run_us")
     if vs:
-        # w: wasmc's run time / wamrc's. Slower: how much more time it takes
-        # (1.19 -> 19% slower); faster: how much more it does in the same
-        # time (0.8 -> 1.25 -> 25% faster)
-        w = geomean(vs)
-        pct = round((w - 1) * 100) if w >= 1 else round((1 / w - 1) * 100)
-        out.append("wasmc AOT vs wamrc AOT: **" +
-                   ("same speed" if pct == 0 else f"{pct}% slower" if w >= 1 else f"{pct}% faster")
-                   + f"** (run time, geometric mean of {count(len(vs))})")
+        # s: wamrc's run time / wasmc's, wasmc's speedup: 1.25 -> 1.25x faster,
+        # 0.8 -> 1.25x slower. In x like the interpreter's line, so the two
+        # read alike, with the spread: a geometric mean near 1x can hide
+        # modules well on either side
+        s = geomean(vs)
+        g = num(s if s >= 1 else 1 / s, 2)
+        head = ("same speed" if g == "1.00" else
+                f"{g}× faster" if s >= 1 else f"{g}× slower")
+        faster = sum(r > 1.02 for r in vs)
+        slower = sum(r < 0.98 for r in vs)
+        out.append(f"wasmc AOT vs wamrc AOT: **{head}** "
+                   f"(run time, geometric mean of {count(len(vs))}; "
+                   f"wasmc faster on {faster}, slower on {slower}; "
+                   f"from {num(min(vs), 2)}× to {num(max(vs), 2)}×)")
     size = ratios("wasmc", "wamrc", "code_B")
     if size:
         # z: wasmc's AOT file size / wamrc's: 0.97 -> 3% smaller, 1.2 -> 20% bigger
@@ -665,6 +671,38 @@ def build_info(suites):
             "arena": per_suite("arena"), "stack": per_suite("stack")}
 
 
+def wamrc_info():
+    """How wamrc compiled the modules, for the Sources section: its command
+    as CMakeLists.txt sets it (WAMRC and WAMRC_FLAGS; run.sh doesn't
+    override them), the version of this machine's wamrc, and the defaults
+    of the options the command leaves out, as its --help gives them; None
+    if CMakeLists.txt doesn't say."""
+    try:
+        cmake = open(os.path.join(HERE, "CMakeLists.txt")).read()
+    except OSError:
+        return None
+    exe = re.search(r'^set\(WAMRC\s+"([^"]*)"', cmake, re.M)
+    flags = re.search(r'^set\(WAMRC_FLAGS\s+"([^"]*)"', cmake, re.M)
+    if not exe or not flags:
+        return None
+    exe = exe.group(1)
+    # one option per line, so that the code block fits the PDF's margins
+    cmd = " \\\n    ".join([exe] + [f for f in flags.group(1).split(";") if f] +
+                           ["-o module.aot module.wasm"])
+    defaults = {}
+    try:
+        out = subprocess.run([exe, "--help"], capture_output=True, text=True, timeout=10)
+        helptext = out.stdout + out.stderr
+    except (OSError, subprocess.TimeoutExpired):
+        helptext = ""
+    for opt in ("opt-level", "size-level"):
+        m = re.search(rf"--{opt}=n\b.*?default is (\d+)", helptext)
+        if m:
+            defaults[opt] = m.group(1)
+    return {"cmd": cmd, "version": run([exe, "--version"]),
+            "opt_level": defaults.get("opt-level"), "size_level": defaults.get("size-level")}
+
+
 def when(date):
     """run.sh's date (20261120-165925) as 2026-11-20 16:59; else as it is."""
     d = str(date or "")
@@ -746,7 +784,7 @@ def render(suites, sources, generated, out_path):
         date=generated.split()[0], generated=generated,
         headline=headline(suites), images=images, problems=problems(suites),
         sources=sources_view(sources),
-        build=build_info(suites),
+        build=build_info(suites), wamrc=wamrc_info(),
         rows={ref: [(t, w) for f, t, w in RATIOS if f in CHART_FIELDS[ref]]
               for ref in CHART_FIELDS},
         reps=repeats(sources))

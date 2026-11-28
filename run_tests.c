@@ -13,7 +13,8 @@
  * The .wast scripts are converted to .json + .wasm beforehand with
  * wast2json (see `make test`).
  *
- *   run_tests [-v|--verbose] file.json [file.json ...]
+ *   run_tests [-v|--verbose] [--no-rvc] [--stress-regs] [--long-branches]
+ *             file.json ...
  *   run_tests -h|--help
  *
  * Without arguments, prints the help like -h.
@@ -81,6 +82,7 @@ static struct {
 static const char *file_name; /* .wast file being run, for messages */
 static int color_out, color_err; /* stdout/stderr is a terminal */
 static int verbose; /* -v: also print [SUCCESS] lines */
+static uint32_t compile_flags; /* WASMC_OPT_* of every compilation */
 
 enum { LOG_SUCCESS, LOG_FAILED, LOG_ERROR };
 
@@ -710,7 +712,7 @@ static uint8_t *compile(const uint8_t *wasm, uint32_t len, uint32_t *aot_len,
         .out = heap_out,
     };
     wasmc_result res;
-    wasmc_err_t e = wasmc_compile(wasm, len, &heap, 0, &res);
+    wasmc_err_t e = wasmc_compile(wasm, len, &heap, compile_flags, &res);
     if (work_blocks.count || aux_blocks.count) {
         contract_broken("blocks left after the call");
     }
@@ -1193,7 +1195,9 @@ static int run_file(const char *path)
  */
 static void usage(FILE *out)
 {
-    fputs("usage: run_tests [-v|--verbose] file.json [file.json ...]\n"
+    fputs("usage: run_tests [-v|--verbose] [--no-rvc] [--stress-regs] "
+          "[--long-branches]\n"
+          "                 file.json [file.json ...]\n"
           "       run_tests -h|--help\n"
           "\n"
           "Run WebAssembly spec tests (wast2json output) with wasmc and "
@@ -1201,6 +1205,9 @@ static void usage(FILE *out)
           "\n"
           "options:\n"
           "  -v, --verbose  also print every passed command ([SUCCESS])\n"
+          "  --no-rvc       compile without compressed instructions (RV32IM)\n"
+          "  --stress-regs  compile allocating from very few registers\n"
+          "  --long-branches compile with the long branch forms everywhere\n"
           "  -h, --help     print this help and exit\n"
           "  --             end of options\n"
           "\n"
@@ -1226,6 +1233,12 @@ int main(int argc, char **argv)
     for (; first < argc && argv[first][0] == '-'; first++) {
         if (!strcmp(argv[first], "-v") || !strcmp(argv[first], "--verbose")) {
             verbose = 1;
+        } else if (!strcmp(argv[first], "--no-rvc")) {
+            compile_flags |= WASMC_OPT_NO_RVC;
+        } else if (!strcmp(argv[first], "--stress-regs")) {
+            compile_flags |= WASMC_OPT_STRESS_REGS;
+        } else if (!strcmp(argv[first], "--long-branches")) {
+            compile_flags |= WASMC_OPT_LONG_BRANCHES;
         } else if (!strcmp(argv[first], "-h") ||
                    !strcmp(argv[first], "--help")) {
             usage(stdout);

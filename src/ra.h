@@ -27,7 +27,10 @@
  * A register becomes free only after the last use of its value: the result
  * of an instruction never shares a register with one of its operands, so
  * the code generator may write the result before it has finished reading
- * the operands.
+ * the operands. The exception is ra_target.may_reuse: for an instruction it
+ * accepts, the result takes the register (or the pair, word for word) of an
+ * operand whose last use it is (rd = rs1, which the RV32C two-address forms
+ * need).
  *
  * Constants get no location (rematerialized at each use), nor do values
  * that are never used.
@@ -50,17 +53,34 @@ typedef struct {
      * "live across" it when it is defined before and still used at or after
      * it (its operands included: they are read while the call is set up). */
     int (*is_call)(void *ctx, ir_ref ref);
+    /* optional: the registers instruction `ref` uses as temporaries without
+     * being a call (0 = none). No value whose interval contains `ref` may
+     * be in them: its operands, its own result and the values live across
+     * it. Stricter than is_call, whose result may take a caller-saved
+     * register. */
+    uint32_t (*scratch)(void *ctx, ir_ref ref);
+    /* optional: may the result of instruction `ref` take the register of
+     * one of its operands whose last use is `ref` (a one-register result
+     * that of a one-register operand, a pair the pair of a pair, low for
+     * low and high for high)? Only if the code generator never reads an
+     * operand word after it has written the result word in its register.
+     * The first operand (a, then b) found in registers wins. */
+    int (*may_reuse)(void *ctx, ir_ref ref);
     void *ctx;
     /* optional [ir_nslots()]: values with RA_FOLDED set are folded into their
      * (single) user by the code generator and get no location; 64-bit values
      * with RA_NARROW set have a high word known to be zero or never read,
      * which the code generator never reads from a location: they take one
-     * register or a 4-byte slot */
-    const uint8_t *flags;
+     * register or a 4-byte slot. ra_run() sets RA_LAST_A in it (output). */
+    uint8_t *flags;
 } ra_target;
 
 #define RA_FOLDED 0x80u
 #define RA_NARROW 0x40u
+/* set by ra_run() on an instruction that is the end of the interval of its
+ * operand a (loops included): the operand's register, or the scratch it was
+ * loaded into, may be overwritten there once every operand has been read */
+#define RA_LAST_A 0x08u
 
 typedef struct {
     uint8_t *reg_lo; /* [ir_nslots()] register of the (low) word, 0 = none */

@@ -1,7 +1,7 @@
 # wasmc
 
 `wasmc` is a lightweight ahead-of-time (AOT) compiler that runs directly **on the device**.
-It translates [WebAssembly 1.0][WASM-1.0] (WASM) modules into native 32-bit RISC-V code (RV32IM).
+It translates [WebAssembly 1.0][WASM-1.0] (WASM) modules into native 32-bit RISC-V code (RV32IMC).
 It is written for microcontrollers like the ESP32-C3 (400 KB of RAM): a
 typical module compiles in a few tens of milliseconds and a few KB of heap.
 
@@ -9,8 +9,8 @@ typical module compiles in a few tens of milliseconds and a few KB of heap.
 +-------------------------- on the device (e.g. ESP32-C3) --------------------------+
 |                                                                                   |
 | +--------------+                 +-------------+                  +-------------+ |
-| |              | wasmc_compile() |  AOT file   | WAMR AOT runtime | native      | |
-| | .wasm module |---------------->|   in RAM    |----------------->| RV32IM code | |
+| |              | wasmc_compile() |  AOT file   | WAMR AOT runtime | RV32IMC     | |
+| | .wasm module |---------------->|   in RAM    |----------------->| native code | |
 | |              |                 |             |                  | execution   | |
 | +--------------+                 +-------------+                  +-------------+ |
 |                                                                                   |
@@ -31,9 +31,13 @@ The repository also contains:
 ## Benchmarks
 
 On the ESP32-C3, over 47 modules from the [Embench IoT][embench-iot] and [Sightglass][sightglass] suites,
-code compiled by wasmc on the board runs about **10× faster** than WAMR's fast
-interpreter and about **18% slower** than code compiled on a PC by `wamrc`.
-Its AOT files are about 3% smaller than wamrc's.
+code compiled by wasmc on the board runs about **12.7× faster** than WAMR's fast
+interpreter. Because WASM modules typically arrive already optimized by the
+source compiler (here clang with `-Os`), wasmc applies no IR-level optimization
+passes of its own. Even so, its generated code is roughly **on par** with code
+compiled on a PC by `wamrc` (1.06× geometric mean; wasmc is faster on 25
+modules and slower on 18, ranging from 0.53× to 2.08×). Its AOT files are about
+33% smaller than wamrc's.
 
 Full results, with charts and methodology:
 [bench/esp32c3-idf/results/summary.md](bench/esp32c3-idf/results/summary.md).
@@ -158,6 +162,22 @@ The last line should report every file passed:
 
 ```
 [TOTAL]           74 files, 0 not fully passed    20876 checks passed
+```
+
+`make test` runs the suite three times: with the default RV32IMC code, with
+`--no-rvc` (RV32IM) and with `--stress-regs`, a testing mode that allocates
+from very few registers so that many values spill or sit in the registers
+that calls overwrite.
+
+`make test-bench` runs real programs: the 47 benchmark modules
+(`bench/esp32c3-idf/suites/modules/`), each compiled by wasmc in four modes
+(default, `--no-rvc`, `--long-branches`, `--stress-regs`) and run by `iwasm`
+under QEMU. Every result must equal the one of WAMR's interpreter on the same
+`.wasm`, and the Embench modules also check their own results. It takes about
+25 seconds:
+
+```
+[TOTAL]           47 modules x 4 modes, 0 failed
 ```
 
 `make test-asan` compiles every test and benchmark module with a wasmc built

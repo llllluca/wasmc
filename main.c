@@ -33,7 +33,7 @@ static void print_usage(FILE *stream)
 {
     static const char *usage =
         "Usage: wasmc <option(s)> path/to/file.wasm\n"
-        "Compile a WASM module to a WAMR AOT file with RV32IM code.\n"
+        "Compile a WASM module to a WAMR AOT file with RV32IMC code.\n"
         "Options are:\n\n"
         "  -h, --help             Display this information.\n"
         "  -o <file>              Place the output into <file> (default "
@@ -43,6 +43,16 @@ static void print_usage(FILE *stream)
         "global.\n"
         "  --long-branches        Always use the long branch forms "
         "(testing).\n"
+        "  --no-fwd-cjumps        Compress only backward jumps "
+        "(testing).\n"
+        "  --stress-regs          Allocate from very few registers "
+        "(testing).\n"
+        "  --no-rvc               No compressed instructions (RV32IM, "
+        "for cores\n"
+        "                         without the C extension).\n"
+        "  --rvc-stats            Print why instructions were not "
+        "compressed\n"
+        "                         (builds with -DIR_ENABLE_DUMP).\n"
         "  --dump-ir              Dump the IR of every function to "
         "stdout.\n"
         "  --stats                Print the memory the compilation took\n"
@@ -111,6 +121,10 @@ static int parse_args(int argc, char **argv, cli_args *args)
         OPT_NO_BOUNDS = 256,
         OPT_NO_AUX,
         OPT_LONG_BR,
+        OPT_NO_RVC,
+        OPT_STRESS_REGS,
+        OPT_NO_FWD_CJUMPS,
+        OPT_RVC_STATS,
         OPT_DUMP_IR,
         OPT_STATS,
         OPT_WORK_SIZE
@@ -120,6 +134,10 @@ static int parse_args(int argc, char **argv, cli_args *args)
         { "no-bounds-checks", no_argument, NULL, OPT_NO_BOUNDS },
         { "no-aux-stack-check", no_argument, NULL, OPT_NO_AUX },
         { "long-branches", no_argument, NULL, OPT_LONG_BR },
+        { "no-rvc", no_argument, NULL, OPT_NO_RVC },
+        { "stress-regs", no_argument, NULL, OPT_STRESS_REGS },
+        { "no-fwd-cjumps", no_argument, NULL, OPT_NO_FWD_CJUMPS },
+        { "rvc-stats", no_argument, NULL, OPT_RVC_STATS },
         { "dump-ir", no_argument, NULL, OPT_DUMP_IR },
         { "stats", no_argument, NULL, OPT_STATS },
         { "work-size", required_argument, NULL, OPT_WORK_SIZE },
@@ -142,6 +160,18 @@ static int parse_args(int argc, char **argv, cli_args *args)
             break;
         case OPT_LONG_BR:
             args->flags |= WASMC_OPT_LONG_BRANCHES;
+            break;
+        case OPT_NO_RVC:
+            args->flags |= WASMC_OPT_NO_RVC;
+            break;
+        case OPT_STRESS_REGS:
+            args->flags |= WASMC_OPT_STRESS_REGS;
+            break;
+        case OPT_NO_FWD_CJUMPS:
+            args->flags |= WASMC_OPT_NO_FWD_CJUMPS;
+            break;
+        case OPT_RVC_STATS:
+            args->flags |= WASMC_OPT_RVC_STATS;
             break;
         case OPT_DUMP_IR:
             args->flags |= WASMC_OPT_DUMP_IR;

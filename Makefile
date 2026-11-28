@@ -46,6 +46,8 @@ RV32_CC_STAMP := $(RV32_BUILD_DIR)/rv32_cc
 # WAMR's iwasm for riscv32 Linux, to run AOT files under qemu-riscv32
 IWASM_BUILD_DIR := $(BUILD_DIR)/iwasm-rv32
 TEST_BUILD_DIR := $(BUILD_DIR)/tests
+# test-bench: the AOT files of the benchmark modules
+BENCH_BUILD_DIR := $(BUILD_DIR)/bench
 ASAN_BUILD_DIR := $(BUILD_DIR)/asan
 ASAN_FLAGS := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 COV_BUILD_DIR := $(BUILD_DIR)/cov
@@ -76,13 +78,22 @@ help:
 	@echo "Targets:"
 	@echo "  all (default)  build the host tools: $(BUILD_DIR)/wasmc and $(BUILD_DIR)/readaot"
 	@echo "  test           run the spec tests (tests/*.wast) on riscv32: wast2json,"
-	@echo "                 then $(RV32_BUILD_DIR)/run_tests under qemu-riscv32;"
+	@echo "                 then $(RV32_BUILD_DIR)/run_tests under qemu-riscv32, four"
+	@echo "                 times: RV32IMC code (the default), RV32IM (--no-rvc),"
+	@echo "                 allocating from very few registers (--stress-regs) and"
+	@echo "                 with the long branch forms everywhere (--long-branches);"
 	@echo "                 builds WAMR with RV32_CC in $(RV32_WAMR_BUILD_DIR) first;"
 	@echo "                 the riscv32 builds are redone when RV32_CC changes"
 	@echo "  iwasm          build WAMR's iwasm for riscv32 Linux with RV32_CC, to run"
 	@echo "                 AOT files: qemu-riscv32 $(IWASM_BUILD_DIR)/iwasm file.aot"
 	@echo "  rv32-cc-check  check that RV32_CC exists and targets the soft-float"
 	@echo "                 ABI (-mabi=ilp32); run before every riscv32 build"
+	@echo "  test-bench     run every benchmark module (bench/.../modules) on riscv32"
+	@echo "                 under qemu-riscv32: compiled by $(BUILD_DIR)/wasmc (default,"
+	@echo "                 --no-rvc, --long-branches, --stress-regs) and run by"
+	@echo "                 $(IWASM_BUILD_DIR)/iwasm,"
+	@echo "                 each result must equal WAMR's interpreter on the .wasm (and"
+	@echo "                 pass Embench's own verification); builds iwasm first"
 	@echo "  test-asan      compile all the spec-test and benchmark modules with an"
 	@echo "                 ASan + UBSan host wasmc ($(ASAN_BUILD_DIR)); fails on a"
 	@echo "                 sanitizer report, a crash or a benchmark that does not compile"
@@ -249,6 +260,59 @@ endef
 test: $(RV32_BUILD_DIR)/run_tests
 	$(call wast2json_all,$(TEST_BUILD_DIR))
 	@qemu-riscv32 $(RV32_BUILD_DIR)/run_tests $(TEST_BUILD_DIR)/*.json
+	@echo "== again without compressed instructions (--no-rvc) =="
+	@qemu-riscv32 $(RV32_BUILD_DIR)/run_tests --no-rvc $(TEST_BUILD_DIR)/*.json
+	@echo "== again allocating from very few registers (--stress-regs) =="
+	@qemu-riscv32 $(RV32_BUILD_DIR)/run_tests --stress-regs $(TEST_BUILD_DIR)/*.json
+	@echo "== again with the long branch forms everywhere (--long-branches) =="
+	@qemu-riscv32 $(RV32_BUILD_DIR)/run_tests --long-branches $(TEST_BUILD_DIR)/*.json
+
+# test-bench: wasmc's code on real programs. Each module exports
+# __main_void, which runs the benchmark once and returns its result: a hash
+# of the output for Sightglass, the checked result for Embench (0xbad00000 ^
+# result if its verify_benchmark() rejects it). The reference is WAMR's
+# interpreter on the .wasm, independent of wasmc; every compilation mode
+# must give the same result.
+BENCH_IWASM := qemu-riscv32 $(IWASM_BUILD_DIR)/iwasm --stack-size=262144
+BENCH_MODES := default --no-rvc --long-branches --stress-regs
+BENCH_TIMEOUT := 600
+
+test-bench: $(BUILD_DIR)/wasmc $(IWASM_BUILD_DIR)/iwasm
+	@mkdir -p $(BENCH_BUILD_DIR)
+	@fail=0; i=0; n=$(words $(BENCH_MODULES)); \
+	for f in $(BENCH_MODULES); do \
+		i=$$((i + 1)); \
+		name=$$(basename "$$f" .wasm); \
+		ref=$$(timeout $(BENCH_TIMEOUT) $(BENCH_IWASM) --interp \
+			-f __main_void "$$f" 2>&1 | tail -n 1); \
+		bad=""; \
+		case "$$ref" in \
+		*:i32) case "$$f" in */embench/*) case "$$ref" in 0xbad*) \
+			bad=" verify_benchmark() failed";; esac;; esac;; \
+		*) bad=" interpreter failed";; \
+		esac; \
+		for mode in $(BENCH_MODES); do \
+			opt=$$mode; [ "$$mode" = default ] && opt=""; \
+			aot="$(BENCH_BUILD_DIR)/$$name$$opt.aot"; \
+			if ! $(BUILD_DIR)/wasmc $$opt -o "$$aot" "$$f"; then \
+				bad="$$bad $$mode: compile failed"; continue; \
+			fi; \
+			got=$$(timeout $(BENCH_TIMEOUT) $(BENCH_IWASM) \
+				-f __main_void "$$aot" 2>&1 | tail -n 1); \
+			[ "$$got" = "$$ref" ] || bad="$$bad $$mode: $$got"; \
+		done; \
+		if [ -n "$$bad" ]; then \
+			fail=$$((fail + 1)); \
+			printf "[FAIL]    [%2d/%d] %-16s interpreter %s;%s\n" \
+				$$i $$n "$$name" "$$ref" "$$bad"; \
+		else \
+			printf "[PASS]    [%2d/%d] %-16s %s\n" $$i $$n "$$name" "$$ref"; \
+		fi; \
+	done; \
+	echo "---------------------------------------------------------------------"; \
+	printf "[TOTAL]           %d modules x %d modes, %d failed\n" \
+		$$n $(words $(BENCH_MODES)) $$fail; \
+	[ $$fail -eq 0 ]
 
 test-asan: $(ASAN_BUILD_DIR)/wasmc
 	$(call compile_modules,test-asan,$(ASAN_BUILD_DIR))
@@ -304,5 +368,5 @@ clean:
 
 -include $(wildcard $(BUILD_DIR)/*.d $(BUILD_DIR)/*/*.d)
 
-.PHONY: all help clean test iwasm rv32-cc-check FORCE test-asan coverage format format-check infer tidy cppcheck analyze
+.PHONY: all help clean test test-bench iwasm rv32-cc-check FORCE test-asan coverage format format-check infer tidy cppcheck analyze
 

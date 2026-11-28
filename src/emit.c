@@ -23,19 +23,24 @@
 
 /*
  * Registers:
- *   s1 exec_env, s2 module_inst: pinned for the whole function.
+ *   s2 module_inst: pinned for the whole function. exec_env, needed only
+ *   by the calls, stays in its frame slot (em_t.env_off).
+ *   t5: the native address of a memory access (ADDR_REG).
  *   s3 linear memory base, s4 memory bound (size - 1): pinned if the
  *   function accesses the memory, allocatable otherwise.
- *   s0, s5-s11 (and a6, a7 for values not live across a call): allocated
- *   to SSA values by ra.c.
+ *   Allocated to SSA values by ra.c: a0-a5 for the values not live across
+ *   a call (caller-saved; compressible: x10-x15), then s0, s1 (x8, x9),
+ *   s5-s11.
+ *   a0-a5 also pass the arguments and results of the calls (only values
+ *   not live across them may be there), and a4/a5 are the temporaries of a
+ *   few sequences (scratch_regs(): no value live across them is there).
  *   Scratch for instruction selection, never allocated: t0/t1 first
- *   operand (lo/hi), t2/t3 second operand, a2/a3 result, t4/t5 address
- *   computations, t6 large stack offsets only, a4/a5 extra temporaries,
- *   a0-a5 argument passing at calls.
+ *   operand (lo/hi), t2/t3 second operand, a6/a7 result (RES_LO/RES_HI),
+ *   t4/t5 address computations, t6 large stack offsets and swaps.
  *
  * Frame (sp 16-byte aligned, grows down):
- *   [frame-4] ra, then the saved callee-saved registers (s1, s2, ...),
- *   spill slots, outgoing stack arguments at [0..].
+ *   [frame-4] ra, then the saved callee-saved registers (s2, ...),
+ *   exec_env, spill slots, outgoing stack arguments at [0..].
  */
 
 #define SLOT_NONE RA_SLOT_NONE
@@ -44,12 +49,37 @@
 #define HI_ZERO 0x20u /* i64 whose high word is known zero (find_narrow()) */
 #define HI_USED 0x10u /* i64 whose high word a user reads (find_dead_hi()) */
 #define NTRAPS 16u
+#define NO_POS 0xFFFFFFFFu /* em_t.near_trap, dead_pos, bound_pos: none */
+/* addresses checked in the current block that em_t remembers */
+#define NCHECKED 16u
+/* em_t.island: the island was forced (a jump over it) */
+#define ISLAND_FORCED 0x80000000u
+/* forward reach of c.j and of c.beqz/c.bnez (largest even offset) */
+#define RVC_CJ_REACH 2046u
+#define RVC_CB_REACH 254u
+/* long-form trap branches since the last island before a forced one */
+#define TRAP_ISLAND_MIN 2u
 #define MAX_SAVED 13u
 /* alignment padding between the groups of one scratch reservation */
 #define MEM_PAD 16u
 #define LOC_MEM 0x80000000u /* move operand: frame offset, not register */
 
 #define ARRAY_LEN(arr) (sizeof(arr) / sizeof((arr)[0]))
+
+/* the result scratch registers: a value written to its location later
+ * (wr_lo(), store_val()); a6/a7, the argument registers least used by the
+ * calls, keep a0-a5 for ra.c */
+enum {
+    RES_LO = RV_A6,
+    RES_HI = RV_A7,
+};
+
+/* the native address of a memory access that is not computed in its own
+ * register (mem_address()). Not s1, although lw/sw on it could then be
+ * c.lw/c.sw: s1 allocated to the values live across calls, the only
+ * compressible callee-saved register with s0, saves more (and needs no
+ * save in the functions that do not use it). */
+enum { ADDR_REG = RV_T5 };
 
 enum {
     WORD_BITS = 32, /* a register, an i32 */
@@ -87,24 +117,48 @@ typedef struct {
  * @bounds: Emit software bounds checks.
  * @aux_check: Emit the aux stack check.
  * @uses_mem: The function accesses the linear memory.
+ * @bound_adj: s4 holds the memory bound (size - 1) minus @bound_adj: 3
+ *   (WAMR's bound for 4-byte accesses, size - 4) when a non-empty memory 0
+ *   is always at least 4 bytes and the function has more accesses that it
+ *   spares an addi (last byte at offset 3) than accesses that then need one
+ *   (at offset 0), else 0 (bounds_check()).
+ * @last3: Accesses at a variable address whose last byte is at offset 3.
+ * @last0: The same at offset 0.
  * @short_br: The function is below 4 KiB: conditional branches reach
  *   everything.
+ * @stress_regs: WASMC_OPT_STRESS_REGS: allocate from the stress lists.
  * @err: First error, or WASMC_OK.
  * @reg_lo: [ir_nslots()] Register of the low word of each value, 0 = none.
  * @reg_hi: [ir_nslots()] Register of the high word of each value, 0 = none.
  * @slot_off: [ir_nslots()] Frame offset of each spilled value, else SLOT_NONE.
  * @flags: [ir_nslots()] Use count of each value (saturating at 2), RA_FOLDED.
  * @frame: Frame size.
+ * @env_off: Offset from sp of the frame slot of exec_env, above the spill
+ *   slots (load_exec_env()).
  * @out_args: Bytes of outgoing stack arguments, at the bottom of the frame.
  * @saved: Callee-saved registers saved by the prologue.
  * @nsaved: Number of @saved registers.
  * @ncalls: Number of instructions that clobber the caller-saved registers.
  * @moves: [max_moves] Moves of the parallel copy being emitted.
- * @max_moves: Largest number of moves of an edge.
+ * @max_moves: Largest number of moves of an edge, or of the parameters.
+ * @params_done: The parameters are in their locations (emit_params()).
  * @blk: [nblocks] Fix-up chain of each block, then its code offset.
  * @edge_stub: [nblocks] Chain of a br_table copy stub to each block.
  * @ifstub: [nblocks] Chain of the copy stub of each block's br_if.
  * @thread: [nblocks] Block a jump to each block may go to instead.
+ * @dry_off: [nblocks] Code offset of each block in the sizing pass: an
+ *   upper bound of the distances of the real pass (fwd_bound()).
+ * @island: [nblocks] The trap island the sizing pass put before each block
+ *   (bitmap of the trap ids, ISLAND_FORCED), 0 if none: replayed by the
+ *   real pass (trap_island()).
+ * @replay: The real pass, after the sizing pass filled @dry_off and
+ *   @island.
+ * @fwd_cjumps: Forward jumps may be compressed (not
+ *   WASMC_OPT_NO_FWD_CJUMPS).
+ * @dry_ifstub: [nblocks] Code offset of each block's br_if copy stub in the
+ *   sizing pass, NO_POS if none; @dry_trap, @dry_raise, @dry_ret0,
+ *   @dry_ret: the same for the trap stubs, raise, the return-zero path and
+ *   the shared epilogue (fwd_bound_off()).
  * @skip: [nblocks] The block emits no code at all.
  * @cur: The block being emitted.
  * @next: The block emitted after @cur, IR_NIL at the end: a jump to it
@@ -113,6 +167,19 @@ typedef struct {
  * @raise: Chain of the call to aot_set_exception_with_id, then @ret0.
  * @ret0: Chain of the return-zero path (exception already raised).
  * @ret: Chain of the shared epilogue.
+ * @near_trap: Code offset of the last local copy of each trap stub (a trap
+ *   island, trap_island()), NO_POS if none: a branch within reach of it is
+ *   short even in a function too large for short branches.
+ * @want_traps: Bitmap of the trap ids branched to in the long form since
+ *   their last island: the next island gets a copy of their stubs.
+ * @long_traps: Trap branches in the long form since the last island.
+ * @dead_pos: Code offset right after the last unconditional jump that ends
+ *   a block (no fall-through there), NO_POS if none.
+ * @bound_pos: Code offset of the last bind (a jump target), NO_POS if none.
+ * @checked: Address values bounds-checked in the current block, with the
+ *   largest offset of a last byte checked for each (checked_covers()).
+ * @nchecked: Entries of @checked in use.
+ * @checked_next: The entry to replace next when @checked is full.
  *
  * The per-value arrays come from ra.c; all the arrays are in the scratch
  * region of @f.
@@ -126,7 +193,12 @@ typedef struct {
     int bounds;
     int aux_check;
     int uses_mem;
+    uint32_t bound_adj;
+    uint32_t last3;
+    uint32_t last0;
     int short_br;
+    int stress_regs;
+    int params_done;
     wasmc_err_t err;
 
     uint8_t *reg_lo, *reg_hi;
@@ -134,6 +206,7 @@ typedef struct {
     uint8_t *flags;
 
     uint32_t frame;
+    uint32_t env_off;
     uint32_t out_args;
     uint8_t saved[MAX_SAVED];
     unsigned nsaved;
@@ -146,11 +219,31 @@ typedef struct {
     uint32_t *edge_stub;
     uint32_t *ifstub;
     uint16_t *thread;
+    uint32_t *dry_off;
+    uint32_t *island;
+    int replay;
+    int fwd_cjumps;
+    uint32_t *dry_ifstub;
+    uint32_t dry_trap[NTRAPS];
+    uint32_t dry_raise;
+    uint32_t dry_ret0;
+    uint32_t dry_ret;
     uint8_t *skip;
     ir_blk cur;
     ir_blk next;
 
     uint32_t trap[NTRAPS];
+    uint32_t near_trap[NTRAPS];
+    uint32_t want_traps;
+    uint32_t long_traps;
+    uint32_t dead_pos;
+    uint32_t bound_pos;
+    struct {
+        ir_ref addr;
+        uint32_t last;
+    } checked[NCHECKED];
+    unsigned nchecked;
+    unsigned checked_next;
     uint32_t raise;
     uint32_t ret0;
     uint32_t ret;
@@ -179,11 +272,26 @@ typedef uint32_t (*rtype_fn)(unsigned dst, unsigned idx, unsigned blk);
 typedef uint32_t (*itype_fn)(unsigned dst, unsigned rs1, int32_t imm);
 
 /**
- * emit() - Emit one instruction.
+ * emit() - Emit one instruction, compressed if it can be (aotw_emit()).
  * @ctx: Emitter state.
- * @insn: The encoded instruction.
+ * @insn: The encoded instruction, 32-bit form.
+ *
+ * Nothing may count on its size: use emit32() for that.
  */
 static void emit(em_t *ctx, uint32_t insn)
+{
+    aotw_emit(ctx->w, insn);
+}
+
+/**
+ * emit32() - Emit one instruction in its 32-bit form.
+ * @ctx: Emitter state.
+ * @insn: The encoded instruction.
+ *
+ * For an instruction patched later, or one an offset is counted over.
+ * Branches and jal are never compressed anyway.
+ */
+static void emit32(em_t *ctx, uint32_t insn)
 {
     aotw_emit32(ctx->w, insn);
 }
@@ -508,6 +616,16 @@ static void sw_at(em_t *ctx, unsigned src, unsigned base, uint32_t off)
 }
 
 /**
+ * load_exec_env() - Load exec_env from its frame slot.
+ * @ctx: Emitter state.
+ * @dst: Destination register (a0 for the calls).
+ */
+static void load_exec_env(em_t *ctx, unsigned dst)
+{
+    lw_at(ctx, dst, RV_SP, ctx->env_off);
+}
+
+/**
  * jump() - Jump to the target of a fix-up chain.
  * @ctx: Emitter state.
  * @chain: The chain (target bound now or later).
@@ -521,10 +639,22 @@ static void jump(em_t *ctx, uint32_t *chain)
  * jump_trap() - Jump to the stub raising a trap.
  * @ctx: Emitter state.
  * @ident: The WAMR exception id.
+ *
+ * To its copy in the last trap island if there is one (backward: exact), else
+ * to the stub at the end; compressed when in reach. Nothing may count on
+ * the size of the jump.
  */
+static uint32_t fwd_bound_off(const em_t *ctx, uint32_t dry_target);
+
 static void jump_trap(em_t *ctx, unsigned ident)
 {
-    jump(ctx, &ctx->trap[ident]);
+    if (ctx->near_trap[ident] != NO_POS) { /* a copy behind (trap_island()) */
+        uint32_t target = ctx->near_trap[ident]; /* a bound chain */
+        aotw_jump_c(ctx->w, &target, RV_ZERO, false);
+        return;
+    }
+    aotw_jump_c(ctx->w, &ctx->trap[ident], RV_ZERO,
+                fwd_bound_off(ctx, ctx->dry_trap[ident]) <= RVC_CJ_REACH);
 }
 
 /**
@@ -546,16 +676,68 @@ static int chain_pending(uint32_t chain)
  * @chain: The chain of the target.
  *
  * A short branch if the function is small enough, otherwise the inverted
- * branch over a jal.
+ * branch over a jal. Either may be compressed (aotw_branch_c(),
+ * aotw_jump_c()): @bound, fwd_bound() or fwd_bound_off() of the target,
+ * tells whether a target not bound yet is in reach.
  */
-static void cond_jump(em_t *ctx, uint32_t branch, uint32_t *chain)
+static uint32_t fwd_br(em_t *ctx, uint32_t branch);
+static void bind_br(em_t *ctx, uint32_t site);
+
+/* fwd_bound_off() from the start of block `from` instead of the current
+ * one: for the sites of a trap island, after the previous block's start */
+static uint32_t fwd_bound_from(const em_t *ctx, ir_blk from,
+                               uint32_t dry_target)
+{
+    if (!ctx->replay || !ctx->fwd_cjumps || from == IR_NIL ||
+        dry_target == NO_POS) {
+        return UINT32_MAX;
+    }
+    const uint32_t from_off = ctx->dry_off[from];
+    return dry_target >= from_off ? dry_target - from_off : UINT32_MAX;
+}
+
+/**
+ * fwd_bound_off() - Upper bound of the distance to a label not bound yet.
+ * @ctx: Emitter state.
+ * @dry_target: The label's code offset in the sizing pass (a block,
+ *   em_t.dry_off; a stub or path of the trailer, em_t.dry_trap ...), NO_POS
+ *   if unknown.
+ *
+ * The sizing pass emitted the same code with every instruction as large or
+ * larger: jumps 32-bit, conditional jumps in the long form, the same trap
+ * islands (replayed, trap_island()). So from any site of the current block
+ * to @target, the real distance is at most the distance from the current
+ * block's start to @target in the sizing pass.
+ *
+ * fwd_bound() is the same for a block (IR_NIL: unknown). The sites must be
+ * after the start of the current block (not in a trap island).
+ *
+ * Return: The bound in bytes, from any site of the current block to
+ *   the label; UINT32_MAX if unknown (before the real pass, or the label
+ *   not after the current block's start).
+ */
+static uint32_t fwd_bound_off(const em_t *ctx, uint32_t dry_target)
+{
+    return fwd_bound_from(ctx, ctx->cur, dry_target);
+}
+
+static uint32_t fwd_bound(const em_t *ctx, ir_blk target)
+{
+    return target == IR_NIL ? UINT32_MAX :
+                              fwd_bound_off(ctx, ctx->dry_off[target]);
+}
+
+static void cond_jump(em_t *ctx, uint32_t branch, uint32_t *chain,
+                      uint32_t bound)
 {
     if (ctx->short_br) {
-        aotw_branch(ctx->w, chain, branch);
+        aotw_branch_c(ctx->w, chain, branch, bound <= RVC_CB_REACH);
         return;
     }
-    emit(ctx, rv_branch_invert(branch));
-    jump(ctx, chain);
+    /* the jal may be compressed: the inverted branch skips it by label */
+    const uint32_t skip = fwd_br(ctx, rv_branch_invert(branch));
+    aotw_jump_c(ctx->w, chain, RV_ZERO, bound <= RVC_CJ_REACH);
+    bind_br(ctx, skip);
 }
 
 /**
@@ -566,7 +748,19 @@ static void cond_jump(em_t *ctx, uint32_t branch, uint32_t *chain)
  */
 static void br_trap(em_t *ctx, uint32_t branch, unsigned ident)
 {
-    cond_jump(ctx, branch, &ctx->trap[ident]);
+    if (!ctx->short_br) {
+        const uint32_t near = ctx->near_trap[ident];
+        const int64_t off = (int64_t)near - aotw_code_pos(ctx->w);
+        if (near != NO_POS && rv_fits_branch((int32_t)off)) {
+            uint32_t target = near; /* a bound chain: a direct branch */
+            aotw_branch(ctx->w, &target, branch);
+            return;
+        }
+        ctx->want_traps |= 1U << ident;
+        ctx->long_traps++;
+    }
+    cond_jump(ctx, branch, &ctx->trap[ident],
+              fwd_bound_off(ctx, ctx->dry_trap[ident]));
 }
 
 /**
@@ -576,15 +770,16 @@ static void br_trap(em_t *ctx, uint32_t branch, unsigned ident)
  * @tail: A tail call: through t1 and without a return address.
  *
  * Emits auipc + jalr with an R_RISCV_CALL_PLT relocation, patched by the
- * runtime.
+ * runtime: it rewrites the immediate of the jalr at the auipc + 4, so the
+ * jalr stays 32-bit (c.jr / c.jalr have no immediate).
  */
 static void call_sym(em_t *ctx, unsigned sym, bool tail)
 {
     const unsigned tmp = tail ? RV_T1 : RV_RA;
     const unsigned link = tail ? RV_ZERO : RV_RA;
     aotw_reloc(ctx->w, aotw_code_pos(ctx->w), R_RISCV_CALL_PLT, 0, sym);
-    emit(ctx, rv_auipc(tmp, 0));
-    emit(ctx, rv_jalr(link, tmp, 0));
+    emit32(ctx, rv_auipc(tmp, 0));
+    emit32(ctx, rv_jalr(link, tmp, 0));
 }
 
 /**
@@ -607,7 +802,7 @@ static void call_rt(em_t *ctx, unsigned sym)
 static uint32_t fwd_br(em_t *ctx, uint32_t branch)
 {
     uint32_t site = aotw_code_pos(ctx->w);
-    emit(ctx, branch);
+    emit32(ctx, branch);
     return site;
 }
 
@@ -620,6 +815,7 @@ static uint32_t fwd_br(em_t *ctx, uint32_t branch)
  */
 static void bind_br(em_t *ctx, uint32_t site)
 {
+    ctx->bound_pos = aotw_code_pos(ctx->w);
     int32_t off = (int32_t)(aotw_code_pos(ctx->w) - site);
     if (!rv_fits_branch(off)) {
         fail(ctx, WASMC_ERR_CODE_TOO_LARGE);
@@ -644,10 +840,47 @@ static uint32_t fwd_j(em_t *ctx)
  * @ctx: Emitter state.
  * @site: Code offset returned by fwd_j().
  */
-static void bind_j(const em_t *ctx, uint32_t site)
+static void bind_j(em_t *ctx, uint32_t site)
 {
+    ctx->bound_pos = aotw_code_pos(ctx->w);
     aotw_patch32(ctx->w, site,
                  rv_jal(RV_ZERO, (int32_t)(aotw_code_pos(ctx->w) - site)));
+}
+
+/**
+ * bind() - Bind a chain to the current position (aotw_bind()).
+ * @ctx: Emitter state.
+ * @chain: The chain.
+ *
+ * Every bind of emit.c goes through bind(), bind_br() or bind_j(), which
+ * record the position: no trap island goes where a jump lands.
+ */
+static void bind(em_t *ctx, uint32_t *chain)
+{
+    ctx->bound_pos = aotw_code_pos(ctx->w);
+    aotw_bind(ctx->w, chain);
+}
+
+/**
+ * block_ends() - Record that the code here follows a jump that ends a
+ *   block: nothing falls through to it (trap_island()).
+ * @ctx: Emitter state.
+ */
+static void block_ends(em_t *ctx)
+{
+    ctx->dead_pos = aotw_code_pos(ctx->w);
+}
+
+/**
+ * note_dry() - In the sizing pass, record where a label is bound.
+ * @ctx: Emitter state.
+ * @dry: Where to record its code offset (em_t.dry_ret, ...).
+ */
+static void note_dry(const em_t *ctx, uint32_t *dry)
+{
+    if (ctx->w->dry) {
+        *dry = aotw_code_pos(ctx->w);
+    }
 }
 
 /* ------------------------------------------------------------------------ */
@@ -825,6 +1058,41 @@ static unsigned rd_hi(em_t *ctx, ir_ref ref, unsigned scratch)
 }
 
 /**
+ * struct reg_op - The registers of a one-operand operation: dst = op(src).
+ * @dst: Destination register.
+ * @src: Operand register.
+ */
+typedef struct {
+    unsigned dst, src;
+} reg_op;
+
+/**
+ * move_pair() - Copy two registers into two others, as a parallel move.
+ * @ctx: Emitter state.
+ * @low: The low word's move.
+ * @high: The high word's move.
+ *
+ * The destinations may be the sources swapped or overlap them: a 64-bit
+ * value in a0/a1 (a call result, a return value) and an allocated pair
+ * that may now be in a0..a5 too. The high word goes first when the low one
+ * would overwrite it; a swap goes through t6.
+ */
+static void move_pair(em_t *ctx, reg_op low, reg_op high)
+{
+    if (low.dst != high.src) {
+        mv(ctx, low.dst, low.src);
+        mv(ctx, high.dst, high.src);
+    } else if (high.dst != low.src) {
+        mv(ctx, high.dst, high.src);
+        mv(ctx, low.dst, low.src);
+    } else { /* swapped: low.dst is high.src and high.dst is low.src */
+        mv(ctx, RV_T6, low.src);
+        mv(ctx, high.dst, high.src);
+        mv(ctx, low.dst, RV_T6);
+    }
+}
+
+/**
  * load_val() - Copy a value into registers.
  * @ctx: Emitter state.
  * @val: The value, or IR_NIL.
@@ -835,6 +1103,12 @@ static unsigned rd_hi(em_t *ctx, ir_ref ref, unsigned scratch)
  */
 static void load_val(em_t *ctx, ir_ref val, unsigned reg_lo, unsigned reg_hi)
 {
+    if (val != IR_NIL && is_wide(ty_of(ctx, val)) && !is_narrow(ctx, val) &&
+        ctx->reg_lo[val] && ctx->reg_hi[val]) { /* register pair */
+        move_pair(ctx, (reg_op){ .dst = reg_lo, .src = ctx->reg_lo[val] },
+                  (reg_op){ .dst = reg_hi, .src = ctx->reg_hi[val] });
+        return;
+    }
     mv(ctx, reg_lo, rd_lo(ctx, val, reg_lo));
     if (val == IR_NIL || is_wide(ty_of(ctx, val))) {
         mv(ctx, reg_hi, rd_hi(ctx, val, reg_hi));
@@ -855,9 +1129,11 @@ static void store_val(em_t *ctx, ir_ref ref, unsigned reg_lo, unsigned reg_hi)
 {
     int wide = is_wide(ty_of(ctx, ref)) && !is_narrow(ctx, ref);
     if (ctx->reg_lo[ref]) {
-        mv(ctx, ctx->reg_lo[ref], reg_lo);
         if (wide) {
-            mv(ctx, ctx->reg_hi[ref], reg_hi);
+            move_pair(ctx, (reg_op){ .dst = ctx->reg_lo[ref], .src = reg_lo },
+                      (reg_op){ .dst = ctx->reg_hi[ref], .src = reg_hi });
+        } else {
+            mv(ctx, ctx->reg_lo[ref], reg_lo);
         }
         return;
     }
@@ -877,11 +1153,11 @@ static void store_val(em_t *ctx, ir_ref ref, unsigned reg_lo, unsigned reg_hi)
  *
  * Finish with wr_done().
  *
- * Return: The value's register, or a2.
+ * Return: The value's register, or RES_LO.
  */
 static unsigned wr_lo(em_t *ctx, ir_ref ref)
 {
-    return ctx->reg_lo[ref] ? ctx->reg_lo[ref] : RV_A2;
+    return ctx->reg_lo[ref] ? ctx->reg_lo[ref] : RES_LO;
 }
 
 /**
@@ -891,11 +1167,11 @@ static unsigned wr_lo(em_t *ctx, ir_ref ref)
  *
  * Finish with wr_done().
  *
- * Return: The value's register, or a3.
+ * Return: The value's register, or RES_HI.
  */
 static unsigned wr_hi(em_t *ctx, ir_ref ref)
 {
-    return ctx->reg_hi[ref] ? ctx->reg_hi[ref] : RV_A3;
+    return ctx->reg_hi[ref] ? ctx->reg_hi[ref] : RES_HI;
 }
 
 /**
@@ -1562,6 +1838,33 @@ static void fold_into_br_if(em_t *ctx, ir_insn insn, ir_ref last)
  *
  * Return: WASMC_OK or a decoder error.
  */
+static int is_const_ref(const em_t *ctx, ir_ref ref);
+static uint32_t mem_offset(em_t *ctx, ir_ref ref, ir_insn insn);
+
+/**
+ * access_last() - Offset of the last byte of a load or store from its address.
+ * @ctx: Emitter state.
+ * @ref: The load or store.
+ *
+ * Return: Its static offset plus its size minus 1.
+ */
+static uint64_t access_last(em_t *ctx, ir_ref ref)
+{
+    static const uint8_t load_size[] = { 0, 1, 1, 2, 2, 4, 4 };
+    static const uint8_t store_size[] = { 0, 1, 2, 4 };
+    const ir_insn insn = ctx->f->insn[ref];
+    const unsigned opcode = ir_op(insn);
+    uint32_t size;
+    if (in_range(opcode, IR_OP_LOAD, IR_OP_LOAD32_U)) {
+        size = opcode == IR_OP_LOAD ? val_size(ir_ty(insn)) :
+                                      load_size[opcode - IR_OP_LOAD];
+    } else {
+        size = opcode == IR_OP_STORE ? val_size(ty_of(ctx, ir_b(insn))) :
+                                       store_size[opcode - IR_OP_STORE];
+    }
+    return (uint64_t)mem_offset(ctx, ref, insn) + size - 1U;
+}
+
 static wasmc_err_t scan_block(em_t *ctx, ir_blk blk, uint32_t *out_args)
 {
     ir_func *func = ctx->f;
@@ -1578,6 +1881,12 @@ static wasmc_err_t scan_block(em_t *ctx, ir_blk blk, uint32_t *out_args)
         }
         if (in_range(opcode, IR_OP_LOAD, IR_OP_MEM_GROW)) {
             ctx->uses_mem = 1; /* loads, stores, memory.size/grow */
+        }
+        if (in_range(opcode, IR_OP_LOAD, IR_OP_STORE32) &&
+            !is_const_ref(ctx, ir_a(insn))) { /* em_t.bound_adj */
+            const uint64_t last_byte = access_last(ctx, i);
+            ctx->last3 += last_byte == 3U;
+            ctx->last0 += last_byte == 0U;
         }
         if (opcode == IR_OP_CALL || opcode == IR_OP_CALL_INDIRECT) {
             wdec_functype_t ftype;
@@ -1617,6 +1926,7 @@ static wasmc_err_t scan_func(em_t *ctx)
     }
 
     uint32_t out_args = 0;
+    ctx->max_moves = 2U * ctx->ft.param_count; /* emit_params() */
     for (unsigned k = 0; k < func->nlayout; k++) {
         ir_blk blk = func->layout[k];
         uint32_t words = phi_words(func, blk);
@@ -1632,11 +1942,140 @@ static wasmc_err_t scan_func(em_t *ctx)
     return WASMC_OK;
 }
 
-/* s3/s4 come last: they are pinned (not allocatable) when the function
- * uses the memory. */
-static const uint8_t callee_regs[] = { RV_S5,  RV_S6,  RV_S7, RV_S8, RV_S9,
-                                       RV_S10, RV_S11, RV_S0, RV_S3, RV_S4 };
-static const uint8_t caller_regs[] = { RV_A6, RV_A7 };
+_Static_assert(IR_OP_SUB == IR_OP_ADD + 1 && IR_OP_MUL == IR_OP_SUB + 1 &&
+                   IR_OP_DIV_S == IR_OP_MUL + 1 &&
+                   IR_OP_DIV_U == IR_OP_DIV_S + 1 &&
+                   IR_OP_REM_S == IR_OP_DIV_U + 1 &&
+                   IR_OP_REM_U == IR_OP_REM_S + 1 &&
+                   IR_OP_AND == IR_OP_REM_U + 1 && IR_OP_OR == IR_OP_AND + 1 &&
+                   IR_OP_XOR == IR_OP_OR + 1 && IR_OP_SHL == IR_OP_XOR + 1 &&
+                   IR_OP_SHR_S == IR_OP_SHL + 1 &&
+                   IR_OP_SHR_U == IR_OP_SHR_S + 1 &&
+                   IR_OP_ROTL == IR_OP_SHR_U + 1,
+               "integer binary operators: add .. shr_u, then the rotations");
+
+/**
+ * is_const_ref() - Check whether a value is a constant (CONST32, CONST64).
+ * @ctx: Emitter state.
+ * @ref: The value.
+ *
+ * Return: 1 if it is, else 0.
+ */
+static int is_const_ref(const em_t *ctx, ir_ref ref)
+{
+    const unsigned opcode = ir_op(ctx->f->insn[ref]);
+    return opcode == IR_OP_CONST32 || opcode == IR_OP_CONST64;
+}
+
+/**
+ * may_reuse() - Check whether a result may take a dying operand's register.
+ * @ctx: Emitter state (ra_target.may_reuse).
+ * @ref: Reference of the instruction.
+ *
+ * True where the code never reads an operand word after writing the result
+ * word in its register, with the result in the operand's register (or
+ * pair, word for word, ra.h):
+ *   - i32 add .. shr_u and the comparisons: emit_binary_imm() and
+ *     emit_binary_i32() write the result with one instruction, after the
+ *     trap checks of div and rem, which only read; then maybe a fix-up that
+ *     reads only the result (seqz, snez, xori). Rotations by a constant
+ *     too (emit_shift_imm(): the second and last read of the operand is
+ *     the instruction that writes the result), not by a register;
+ *   - i64 and, or, xor (one instruction per word), add and sub (arith64(),
+ *     add64_imm(): the carry from the result and the other operand, the
+ *     borrow before any write), shifts by a constant (shl64_imm(),
+ *     shr64_imm(): the word written first is not read after), and the
+ *     longer sequences on copies of the operands (shifts and rotations by
+ *     a register, div, rem); mul (arith64(): the cross products before the
+ *     high word, the low word last) and rotations by a constant
+ *     (rotl64_imm(): every source word read before a result word is
+ *     written, a rotation by 32 as a parallel copy);
+ *   - loads: one load into the result, after the address is read (an i64
+ *     result in a pair has a one-register operand: never reused);
+ *   - select: each result word is written last, after both operand words
+ *     (emit_select()).
+ * Not the i64 operands of comparisons (eq64(), cmp64()) nor the float ones.
+ *
+ * Return: 1 if it may, else 0.
+ */
+static int may_reuse(void *ctx, ir_ref ref)
+{
+    const em_t *emitter = ctx;
+    const ir_insn insn = emitter->f->insn[ref];
+    const unsigned opcode = ir_op(insn);
+    if (in_range(opcode, IR_OP_LOAD, IR_OP_LOAD32_U) ||
+        opcode == IR_OP_SELECT) {
+        return 1;
+    }
+    if (!(ir_op_vmask(opcode) & IR_M_A) ||
+        ir_ty(insn) != ty_of(emitter, ir_a(insn))) {
+        return 0;
+    }
+    const bool const_b = (ir_op_vmask(opcode) & IR_M_B) &&
+                         is_const_ref(emitter, ir_b(insn));
+    if (ir_ty(insn) == IR_T_I32) {
+        if (opcode == IR_OP_ROTL || opcode == IR_OP_ROTR) {
+            return const_b;
+        }
+        return in_range(opcode, IR_OP_ADD, IR_OP_SHR_U) ||
+               in_range(opcode, IR_OP_EQ, IR_OP_GE_U);
+    }
+    if (ir_ty(insn) == IR_T_I64) {
+        return in_range(opcode, IR_OP_ADD, IR_OP_ROTR);
+    }
+    return 0;
+}
+
+/**
+ * scratch_regs() - The a registers an instruction uses as temporaries.
+ * @ctx: Emitter state (ra_target.scratch).
+ * @ref: Reference of the instruction.
+ *
+ * Outside the calls (clobbers_regs()), only these sequences write a
+ * register of the a0-a5 range: emit_select() keeps the mask in a4 while it
+ * writes the result word by word; the i64 popcnt (emit_unary_i64()) keeps
+ * the high word's count in a4; the i64 rotations by a register (rot64())
+ * keep the first shift in a4/a5. Constant rotations are included: the mask
+ * is a superset, which is always safe.
+ *
+ * Return: The mask of the registers, 0 if none.
+ */
+static uint32_t scratch_regs(void *ctx, ir_ref ref)
+{
+    const em_t *emitter = ctx;
+    const ir_insn insn = emitter->f->insn[ref];
+    const unsigned opcode = ir_op(insn);
+    if (opcode == IR_OP_SELECT) {
+        return 1U << RV_A4;
+    }
+    if (opcode != IR_OP_POPCNT && opcode != IR_OP_ROTL &&
+        opcode != IR_OP_ROTR) {
+        return 0;
+    }
+    if (ty_of(emitter, ir_a(insn)) != IR_T_I64) { /* operand a: all three */
+        return 0;
+    }
+    return opcode == IR_OP_POPCNT ? 1U << RV_A4 : (1U << RV_A4) | (1U << RV_A5);
+}
+
+/* s0, s1 first: the compressible ones (x8, x9). s3/s4 come last: they are
+ * pinned (not allocatable) when the function uses the memory. */
+static const uint8_t callee_regs[] = { RV_S0,  RV_S1, RV_S5, RV_S6,
+                                       RV_S7,  RV_S8, RV_S9, RV_S10,
+                                       RV_S11, RV_S3, RV_S4 };
+/* the values not live across a call: a0-a5, all compressible (x10-x15);
+ * a0 first, where the results of the calls arrive */
+static const uint8_t caller_regs[] = {
+    RV_A0, RV_A1, RV_A2, RV_A3, RV_A4, RV_A5
+};
+
+/* WASMC_OPT_STRESS_REGS (testing): two callee-saved registers besides the
+ * pinned s3/s4, so that values compete for few registers and spill; the
+ * caller-saved pairs swapped, so that a 64-bit value takes a1:a0, the
+ * reverse of the call results and return values (move_pair()) */
+static const uint8_t stress_callee_regs[] = { RV_S0, RV_S5, RV_S3, RV_S4 };
+static const uint8_t stress_caller_regs[] = { RV_A1, RV_A0, RV_A3,
+                                              RV_A2, RV_A5, RV_A4 };
 
 /**
  * layout_frame() - Allocate the registers and lay out the frame.
@@ -1651,12 +2090,15 @@ static wasmc_err_t layout_frame(em_t *ctx)
 {
     ir_func *func = ctx->f;
     ra_target target = {
-        .callee = callee_regs,
-        .ncallee =
-            ARRAY_LEN(callee_regs) - (ctx->uses_mem ? PINNED_MEM_REGS : 0),
-        .caller = caller_regs,
+        .callee = ctx->stress_regs ? stress_callee_regs : callee_regs,
+        .ncallee = (unsigned)(ctx->stress_regs ? ARRAY_LEN(stress_callee_regs) :
+                                                 ARRAY_LEN(callee_regs)) -
+                   (ctx->uses_mem ? PINNED_MEM_REGS : 0U),
+        .caller = ctx->stress_regs ? stress_caller_regs : caller_regs,
         .ncaller = ARRAY_LEN(caller_regs),
         .is_call = clobbers_regs,
+        .may_reuse = may_reuse,
+        .scratch = scratch_regs,
         .ctx = ctx,
         .flags = ctx->flags,
     };
@@ -1673,21 +2115,24 @@ static wasmc_err_t layout_frame(em_t *ctx)
             ctx->slot_off[i] += ctx->out_args;
         }
     }
+    /* above the spill slots, which are used far more often and keep their
+     * small offsets (c.lwsp/c.swsp reach 252) */
+    ctx->env_off = ctx->out_args + res.spill_bytes;
 
     ctx->nsaved = 0;
-    ctx->saved[ctx->nsaved++] = RV_S1;
     ctx->saved[ctx->nsaved++] = RV_S2;
     if (ctx->uses_mem) {
         ctx->saved[ctx->nsaved++] = RV_S3;
         ctx->saved[ctx->nsaved++] = RV_S4;
     }
     for (unsigned k = 0; k < target.ncallee; k++) {
-        if (res.used_regs & (1U << callee_regs[k])) {
-            ctx->saved[ctx->nsaved++] = callee_regs[k];
+        if (res.used_regs & (1U << target.callee[k])) {
+            ctx->saved[ctx->nsaved++] = target.callee[k];
         }
     }
-    ctx->frame = align_up(
-        ctx->out_args + res.spill_bytes + 4U + (4U * ctx->nsaved), STACK_ALIGN);
+    ctx->frame =
+        align_up(ctx->env_off + 4U + res.spill_bytes + 4U + (4U * ctx->nsaved),
+                 STACK_ALIGN);
     return WASMC_OK;
 }
 
@@ -1702,7 +2147,9 @@ static wasmc_err_t layout_frame(em_t *ctx)
 static void load_mem_regs(em_t *ctx)
 {
     lw_at(ctx, RV_S3, RV_S2, WAMR_INST_MEM_DATA);
-    lw_at(ctx, RV_S4, RV_S2, WAMR_INST_MEM_BOUND_CHECK_1BYTE);
+    lw_at(ctx, RV_S4, RV_S2,
+          ctx->bound_adj ? WAMR_INST_MEM_BOUND_CHECK_4BYTES :
+                           WAMR_INST_MEM_BOUND_CHECK_1BYTE);
 }
 
 /**
@@ -1751,15 +2198,16 @@ static void prologue(em_t *ctx)
      * exception after the call returns. */
     emit(ctx, rv_lw(RV_T0, RV_A0, WAMR_EXEC_ENV_NATIVE_STACK_BOUNDARY));
     sub_k(ctx, RV_T1, RV_SP, ctx->frame, RV_T1);
-    emit(ctx, rv_bgeu(RV_T1, RV_T0, rv_skip(4)));
+    uint32_t no_overflow = fwd_br(ctx, rv_bgeu(RV_T1, RV_T0, 0));
     emit(ctx, rv_lw(RV_A0, RV_A0, WAMR_EXEC_ENV_MODULE_INST));
     emit(ctx, rv_addi(RV_A1, RV_ZERO, WAMR_EXCE_NATIVE_STACK_OVERFLOW));
     call_sym(ctx, WAMR_SYM_SET_EXCEPTION_WITH_ID, true);
+    bind_br(ctx, no_overflow);
 
     sub_k(ctx, RV_SP, RV_SP, ctx->frame, RV_T0);
     frame_regs(ctx, rv_sw);
-    emit(ctx, rv_mv(RV_S1, RV_A0));
-    emit(ctx, rv_lw(RV_S2, RV_S1, WAMR_EXEC_ENV_MODULE_INST));
+    sw_at(ctx, RV_A0, RV_SP, ctx->env_off);
+    emit(ctx, rv_lw(RV_S2, RV_A0, WAMR_EXEC_ENV_MODULE_INST));
     if (ctx->uses_mem) {
         load_mem_regs(ctx);
     }
@@ -2014,11 +2462,11 @@ static int needs_copies(em_t *ctx, cfg_edge edge)
 }
 
 /* ------------------------------------------------------------------------ */
-/* i32 bit counting: operand in t0, result in a2                            */
+/* i32 bit counting: operand in t0, result in RES_LO                        */
 /* ------------------------------------------------------------------------ */
 
 /**
- * popcnt32() - i32 popcnt: a2 = popcnt(t0).
+ * popcnt32() - i32 popcnt: RES_LO = popcnt(t0).
  * @ctx: Emitter state.
  *
  * SWAR; uses t1 and t3.
@@ -2047,11 +2495,11 @@ static void popcnt32(em_t *ctx)
     emit(ctx, rv_and(RV_T0, RV_T0, RV_T3)); /* byte counts */
     li(ctx, RV_T3, byte_ones);
     emit(ctx, rv_mul(RV_T0, RV_T0, RV_T3));
-    emit(ctx, rv_srli(RV_A2, RV_T0, top_byte));
+    emit(ctx, rv_srli(RES_LO, RV_T0, top_byte));
 }
 
 /**
- * clz32() - i32 clz: a2 = clz(t0).
+ * clz32() - i32 clz: RES_LO = clz(t0).
  * @ctx: Emitter state.
  *
  * Branchless binary search; uses t1, t2 and t3.
@@ -2066,7 +2514,7 @@ static void clz32(em_t *ctx)
         { 0x40000000U, 1 }, { 0x80000000U, 0 },
     };
     emit(ctx, rv_mv(RV_T1, RV_T0));
-    emit(ctx, rv_mv(RV_A2, RV_ZERO));
+    emit(ctx, rv_mv(RES_LO, RV_ZERO));
     for (unsigned i = 0; i < ARRAY_LEN(step); i++) {
         li(ctx, RV_T3, step[i].limit);
         emit(ctx, rv_sltu(RV_T2, RV_T1, RV_T3));
@@ -2074,14 +2522,14 @@ static void clz32(em_t *ctx)
             emit(ctx, rv_slli(RV_T2, RV_T2, step[i].log));
         }
         emit(ctx, rv_sll(RV_T1, RV_T1, RV_T2));
-        emit(ctx, rv_add(RV_A2, RV_A2, RV_T2));
+        emit(ctx, rv_add(RES_LO, RES_LO, RV_T2));
     }
     emit(ctx, rv_seqz(RV_T2, RV_T1)); /* x == 0: 31 + 1 */
-    emit(ctx, rv_add(RV_A2, RV_A2, RV_T2));
+    emit(ctx, rv_add(RES_LO, RES_LO, RV_T2));
 }
 
 /**
- * ctz32() - i32 ctz: a2 = ctz(t0).
+ * ctz32() - i32 ctz: RES_LO = ctz(t0).
  * @ctx: Emitter state.
  *
  * popcnt((x & -x) - 1), which is 32 for x == 0; uses t1 and t3.
@@ -2095,11 +2543,11 @@ static void ctz32(em_t *ctx)
 }
 
 /* ------------------------------------------------------------------------ */
-/* i64 (register pairs): a = t0:t1, b = t2:t3, result a2:a3                 */
+/* i64 (register pairs): a = t0:t1, b = t2:t3, result RES_LO:RES_HI        */
 /* ------------------------------------------------------------------------ */
 
 /**
- * shift64() - i64 shift: a2:a3 = t0:t1 shifted by t2 & 63.
+ * shift64() - i64 shift: RES_LO:RES_HI = t0:t1 shifted by t2 & 63.
  * @ctx: Emitter state.
  * @opcode: IR_OP_SHL, IR_OP_SHR_U or IR_OP_SHR_S.
  *
@@ -2112,14 +2560,14 @@ static void shift64(em_t *ctx, unsigned opcode)
     emit(ctx, rv_addi(RV_T5, RV_T4, -WORD_BITS));
     uint32_t small = fwd_br(ctx, rv_blt(RV_T5, RV_ZERO, 0));
     if (opcode == IR_OP_SHL) { /* n >= 32 */
-        emit(ctx, rv_sll(RV_A3, RV_T0, RV_T5));
-        emit(ctx, rv_mv(RV_A2, RV_ZERO));
+        emit(ctx, rv_sll(RES_HI, RV_T0, RV_T5));
+        emit(ctx, rv_mv(RES_LO, RV_ZERO));
     } else if (opcode == IR_OP_SHR_U) {
-        emit(ctx, rv_srl(RV_A2, RV_T1, RV_T5));
-        emit(ctx, rv_mv(RV_A3, RV_ZERO));
+        emit(ctx, rv_srl(RES_LO, RV_T1, RV_T5));
+        emit(ctx, rv_mv(RES_HI, RV_ZERO));
     } else {
-        emit(ctx, rv_sra(RV_A2, RV_T1, RV_T5));
-        emit(ctx, rv_srai(RV_A3, RV_T1, SIGN_SHIFT));
+        emit(ctx, rv_sra(RES_LO, RV_T1, RV_T5));
+        emit(ctx, rv_srai(RES_HI, RV_T1, SIGN_SHIFT));
     }
     uint32_t done = fwd_j(ctx);
 
@@ -2128,24 +2576,24 @@ static void shift64(em_t *ctx, unsigned opcode)
     bind_br(ctx, small);
     emit(ctx, rv_xori(RV_T5, RV_T4, I32_SHIFT_MASK));
     if (opcode == IR_OP_SHL) {
-        emit(ctx, rv_sll(RV_A3, RV_T1, RV_T4));
-        emit(ctx, rv_sll(RV_A2, RV_T0, RV_T4));
+        emit(ctx, rv_sll(RES_HI, RV_T1, RV_T4));
+        emit(ctx, rv_sll(RES_LO, RV_T0, RV_T4));
         emit(ctx, rv_srli(RV_T6, RV_T0, 1));
         emit(ctx, rv_srl(RV_T6, RV_T6, RV_T5));
-        emit(ctx, rv_or(RV_A3, RV_A3, RV_T6));
+        emit(ctx, rv_or(RES_HI, RES_HI, RV_T6));
     } else {
-        emit(ctx, rv_srl(RV_A2, RV_T0, RV_T4));
-        emit(ctx, opcode == IR_OP_SHR_U ? rv_srl(RV_A3, RV_T1, RV_T4) :
-                                          rv_sra(RV_A3, RV_T1, RV_T4));
+        emit(ctx, rv_srl(RES_LO, RV_T0, RV_T4));
+        emit(ctx, opcode == IR_OP_SHR_U ? rv_srl(RES_HI, RV_T1, RV_T4) :
+                                          rv_sra(RES_HI, RV_T1, RV_T4));
         emit(ctx, rv_slli(RV_T6, RV_T1, 1));
         emit(ctx, rv_sll(RV_T6, RV_T6, RV_T5));
-        emit(ctx, rv_or(RV_A2, RV_A2, RV_T6));
+        emit(ctx, rv_or(RES_LO, RES_LO, RV_T6));
     }
     bind_j(ctx, done);
 }
 
 /**
- * rot64() - i64 rotation: a2:a3 = t0:t1 rotated by t2 & 63.
+ * rot64() - i64 rotation: RES_LO:RES_HI = t0:t1 rotated by t2 & 63.
  * @ctx: Emitter state.
  * @opcode: IR_OP_ROTL or IR_OP_ROTR.
  *
@@ -2156,22 +2604,13 @@ static void rot64(em_t *ctx, unsigned opcode)
 {
     int left = opcode == IR_OP_ROTL;
     shift64(ctx, left ? IR_OP_SHL : IR_OP_SHR_U);
-    emit(ctx, rv_mv(RV_A4, RV_A2));
-    emit(ctx, rv_mv(RV_A5, RV_A3));
+    emit(ctx, rv_mv(RV_A4, RES_LO));
+    emit(ctx, rv_mv(RV_A5, RES_HI));
     emit(ctx, rv_neg(RV_T2, RV_T2));
     shift64(ctx, left ? IR_OP_SHR_U : IR_OP_SHL);
-    emit(ctx, rv_or(RV_A2, RV_A2, RV_A4));
-    emit(ctx, rv_or(RV_A3, RV_A3, RV_A5));
+    emit(ctx, rv_or(RES_LO, RES_LO, RV_A4));
+    emit(ctx, rv_or(RES_HI, RES_HI, RV_A5));
 }
-
-/**
- * struct reg_op - The registers of a one-operand operation: dst = op(src).
- * @dst: Destination register.
- * @src: Operand register.
- */
-typedef struct {
-    unsigned dst, src;
-} reg_op;
 
 /**
  * struct reg_pair - The registers of an i64.
@@ -2271,14 +2710,28 @@ static void rotl64_imm(em_t *ctx, reg_pair dst, reg_pair src, unsigned shamt,
         src = (reg_pair){ src.hi, src.lo };
         shamt -= WORD_BITS;
     }
+    /* dst may be src's pair, swapped by a rotl 32 (may_reuse()): every
+     * source word is read before a result word is written */
     if (!shamt) {
-        copy64(ctx, dst, src, want_hi);
+        if (want_hi) {
+            move_pair(ctx, (reg_op){ .dst = dst.lo, .src = src.lo },
+                      (reg_op){ .dst = dst.hi, .src = src.hi });
+        } else {
+            mv(ctx, dst.lo, src.lo);
+        }
         return;
     }
-    if (want_hi) {
-        funnel(ctx, true, dst.hi, src.hi, src.lo, shamt);
+    emit(ctx, rv_srli(RV_T5, src.hi, WORD_BITS - shamt));
+    if (!want_hi) {
+        emit(ctx, rv_slli(dst.lo, src.lo, shamt));
+        emit(ctx, rv_or(dst.lo, dst.lo, RV_T5));
+        return;
     }
-    funnel(ctx, true, dst.lo, src.lo, src.hi, shamt);
+    emit(ctx, rv_srli(RV_T4, src.lo, WORD_BITS - shamt));
+    emit(ctx, rv_slli(RV_T6, src.lo, shamt));
+    emit(ctx, rv_slli(dst.hi, src.hi, shamt));
+    emit(ctx, rv_or(dst.hi, dst.hi, RV_T4));
+    emit(ctx, rv_or(dst.lo, RV_T6, RV_T5));
 }
 
 /* shift64_imm() of a shl by @shamt, 1-63 */
@@ -2419,7 +2872,14 @@ static void add64_imm(em_t *ctx, reg_pair dst, reg_pair src, uint64_t cval,
         add_word(ctx, dst.hi, src.hi, high, RV_T3);
         return;
     }
-    emit(ctx, rv_sltu(RV_T4, dst.lo, src.lo)); /* carry */
+    /* carry: the sum is below the constant, whatever register the sum
+     * overwrote (the result may be in src's, may_reuse()); add_word() left
+     * a constant that does not fit 12 bits in t2 */
+    if (rv_fits12((int32_t)low)) {
+        emit(ctx, rv_sltiu(RV_T4, dst.lo, (int32_t)low));
+    } else {
+        emit(ctx, rv_sltu(RV_T4, dst.lo, RV_T2));
+    }
     if (high) {
         add_word(ctx, dst.hi, src.hi, high, RV_T3);
         emit(ctx, rv_add(dst.hi, dst.hi, RV_T4));
@@ -2496,7 +2956,7 @@ static int emit_i64_imm(em_t *ctx, ir_ref ref)
 }
 
 /**
- * divrem64() - i64 div/rem: a2:a3 = t0:t1 op t2:t3.
+ * divrem64() - i64 div/rem: RES_LO:RES_HI = t0:t1 op t2:t3.
  * @ctx: Emitter state.
  * @opcode: IR_OP_DIV_S, _DIV_U, _REM_S or _REM_U.
  *
@@ -2523,8 +2983,8 @@ static void divrem64(em_t *ctx, unsigned opcode)
             bind_br(ctx, hi_ok);
             bind_br(ctx, lo_ok);
         } else { /* x % -1 = 0: the C helper must not see INT64_MIN % -1 */
-            emit(ctx, rv_mv(RV_A2, RV_ZERO));
-            emit(ctx, rv_mv(RV_A3, RV_ZERO));
+            emit(ctx, rv_mv(RES_LO, RV_ZERO));
+            emit(ctx, rv_mv(RES_HI, RV_ZERO));
             skip_call = fwd_j(ctx);
         }
         bind_br(ctx, not_m1);
@@ -2534,8 +2994,8 @@ static void divrem64(em_t *ctx, unsigned opcode)
     emit(ctx, rv_mv(RV_A2, RV_T2));
     emit(ctx, rv_mv(RV_A3, RV_T3));
     call_rt(ctx, sym[opcode - IR_OP_DIV_S]);
-    emit(ctx, rv_mv(RV_A2, RV_A0));
-    emit(ctx, rv_mv(RV_A3, RV_A1));
+    emit(ctx, rv_mv(RES_LO, RV_A0));
+    emit(ctx, rv_mv(RES_HI, RV_A1));
     if (skip_call) {
         bind_j(ctx, skip_call);
     }
@@ -2555,21 +3015,36 @@ static void arith64(em_t *ctx, unsigned opcode, reg_pair dst, reg_pair lhs,
     if (opcode == IR_OP_MUL) {
         /* hi = mulhu(lo, lo) + lo * hi + hi * lo, without the terms of
          * a high word known zero: (u64)a * b of 32-bit values is mul +
-         * mulhu */
-        emit(ctx, rv_mulhu(dst.hi, lhs.lo, rhs.lo));
+         * mulhu. The cross products first, the low word last: the result
+         * may be in an operand's pair (may_reuse()), so its high word is
+         * written once both high words are read, its low word once both
+         * low words are */
         if (rhs.hi != RV_ZERO) {
             emit(ctx, rv_mul(RV_T5, lhs.lo, rhs.hi));
-            emit(ctx, rv_add(dst.hi, dst.hi, RV_T5));
         }
         if (lhs.hi != RV_ZERO) {
             emit(ctx, rv_mul(RV_T6, lhs.hi, rhs.lo));
+        }
+        emit(ctx, rv_mulhu(dst.hi, lhs.lo, rhs.lo));
+        if (rhs.hi != RV_ZERO) {
+            emit(ctx, rv_add(dst.hi, dst.hi, RV_T5));
+        }
+        if (lhs.hi != RV_ZERO) {
             emit(ctx, rv_add(dst.hi, dst.hi, RV_T6));
         }
         emit(ctx, rv_mul(dst.lo, lhs.lo, rhs.lo));
         return;
     }
-    emit(ctx, rv_add(dst.lo, lhs.lo, rhs.lo));
-    emit(ctx, rv_sltu(RV_T4, dst.lo, lhs.lo)); /* carry */
+    /* carry: the sum is below an operand, compared with one that the sum
+     * did not overwrite (the result may be in an operand's register,
+     * may_reuse()); x + x in place: the carry is x's top bit */
+    if (dst.lo == lhs.lo && dst.lo == rhs.lo) {
+        emit(ctx, rv_srli(RV_T4, lhs.lo, SIGN_SHIFT));
+        emit(ctx, rv_add(dst.lo, lhs.lo, rhs.lo));
+    } else {
+        emit(ctx, rv_add(dst.lo, lhs.lo, rhs.lo));
+        emit(ctx, rv_sltu(RV_T4, dst.lo, dst.lo == lhs.lo ? rhs.lo : lhs.lo));
+    }
     emit(ctx, rv_add(dst.hi, lhs.hi, rhs.hi));
     emit(ctx, rv_add(dst.hi, dst.hi, RV_T4));
 }
@@ -2634,12 +3109,13 @@ static void emit_binary_i64(em_t *ctx, ir_ref ref)
         } else {
             divrem64(ctx, opcode);
         }
-        store_val(ctx, ref, RV_A2, RV_A3);
+        store_val(ctx, ref, RES_LO, RES_HI);
         return;
     }
 
-    /* operands read in place, result written in place (it never shares a
-     * register with an operand, see ra.h) */
+    /* operands read in place, result written in place: it may be in an
+     * operand's registers, word for word (may_reuse()), so no sequence
+     * below reads an operand word after writing that result word */
     reg_pair lhs;
     reg_pair rhs;
     reg_pair dst;
@@ -2700,7 +3176,7 @@ static void emit_unary_i64(em_t *ctx, ir_ref ref)
         bind_br(ctx, to_lo);
         emit(ctx, rv_mv(RV_T0, RV_T5));
         clz32(ctx);
-        emit(ctx, rv_addi(RV_A2, RV_A2, WORD_BITS));
+        emit(ctx, rv_addi(RES_LO, RES_LO, WORD_BITS));
         bind_j(ctx, done);
         break;
     }
@@ -2712,24 +3188,24 @@ static void emit_unary_i64(em_t *ctx, ir_ref ref)
         bind_br(ctx, to_hi);
         emit(ctx, rv_mv(RV_T0, RV_T5));
         ctz32(ctx);
-        emit(ctx, rv_addi(RV_A2, RV_A2, WORD_BITS));
+        emit(ctx, rv_addi(RES_LO, RES_LO, WORD_BITS));
         bind_j(ctx, done);
         break;
     }
     case IR_OP_POPCNT:
         emit(ctx, rv_mv(RV_T5, RV_T1));
         popcnt32(ctx);
-        emit(ctx, rv_mv(RV_A4, RV_A2));
+        emit(ctx, rv_mv(RV_A4, RES_LO));
         emit(ctx, rv_mv(RV_T0, RV_T5));
         popcnt32(ctx);
-        emit(ctx, rv_add(RV_A2, RV_A2, RV_A4));
+        emit(ctx, rv_add(RES_LO, RES_LO, RV_A4));
         break;
     default:
         unsupported(ctx);
         return;
     }
-    emit(ctx, rv_mv(RV_A3, RV_ZERO));
-    store_val(ctx, ref, RV_A2, RV_A3);
+    emit(ctx, rv_mv(RES_HI, RV_ZERO));
+    store_val(ctx, ref, RES_LO, RES_HI);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -2783,11 +3259,11 @@ static void emit_float_binary(em_t *ctx, ir_ref ref)
         emit(ctx, rv_srli(lhs_hi, lhs_hi, 1));
         emit(ctx, rv_srli(rhs_hi, rhs_hi, SIGN_SHIFT));
         emit(ctx, rv_slli(rhs_hi, rhs_hi, SIGN_SHIFT));
-        emit(ctx, rv_or(is_f64 ? RV_A3 : RV_A2, lhs_hi, rhs_hi));
+        emit(ctx, rv_or(is_f64 ? RES_HI : RES_LO, lhs_hi, rhs_hi));
         if (is_f64) {
-            emit(ctx, rv_mv(RV_A2, RV_T0));
+            emit(ctx, rv_mv(RES_LO, RV_T0));
         }
-        store_val(ctx, ref, RV_A2, RV_A3);
+        store_val(ctx, ref, RES_LO, RES_HI);
         return;
     }
     if (in_range(opcode, IR_OP_FEQ, IR_OP_FGE)) { /* fXX_cmp(cond, a, b) */
@@ -3024,7 +3500,7 @@ static void emit_unary(em_t *ctx, ir_ref ref)
         unsupported(ctx);
         return;
     }
-    store_val(ctx, ref, RV_A2, RV_A3);
+    store_val(ctx, ref, RES_LO, RES_HI);
 }
 
 /**
@@ -3164,10 +3640,12 @@ static void emit_binary_i32(em_t *ctx, ir_ref ref)
     }
     if (opcode == IR_OP_DIV_S) { /* INT_MIN / -1 overflows */
         emit(ctx, rv_addi(RV_T3, RV_ZERO, -1));
-        emit(ctx, rv_bne(val2, RV_T3, rv_skip(3)));
+        uint32_t no_ovf = fwd_br(ctx, rv_bne(val2, RV_T3, 0));
         emit(ctx, rv_lui(RV_T4, SIGN_BIT_HI20));
-        emit(ctx, rv_bne(src, RV_T4, rv_skip(1)));
-        jump_trap(ctx, WAMR_EXCE_INTEGER_OVERFLOW);
+        uint32_t not_min = fwd_br(ctx, rv_bne(src, RV_T4, 0));
+        jump_trap(ctx, WAMR_EXCE_INTEGER_OVERFLOW); /* may be compressed */
+        bind_br(ctx, not_min);
+        bind_br(ctx, no_ovf);
     }
     /* REM_S: INT_MIN % -1 = 0 on RISC-V, as WASM requires */
     if (alu_rr[opcode]) {
@@ -3275,26 +3753,33 @@ static int bounds_check(em_t *ctx, unsigned addr, uint64_t offset)
         emit(ctx, rv_lw(RV_T5, RV_S2, WAMR_INST_MEM_CUR_PAGE_COUNT));
         br_trap(ctx, rv_beq(RV_T5, RV_ZERO, rv_skip(1)), oob);
     }
-    if (offset == 0) {
+    /* s4 = bound - adj (bound = size - 1, ctx->bound_adj): the common
+     * 4-byte access at offset 0 needs no addi */
+    const uint32_t adj = ctx->bound_adj;
+    if (offset == adj) {
         br_trap(ctx, rv_bltu(RV_S4, addr, rv_skip(1)), oob);
-    } else if (offset <= (uint64_t)-RV_IMM12_MIN &&
+    } else if (offset < adj) {
+        /* s4 + (adj - offset) <= bound: no wrap */
+        emit(ctx, rv_addi(RV_T4, RV_S4, (int32_t)(adj - offset)));
+        br_trap(ctx, rv_bltu(RV_T4, addr, rv_skip(1)), oob);
+    } else if (offset - adj <= (uint64_t)-RV_IMM12_MIN &&
                offset <= ctx->w->mem_bound_min) {
         /* a non-empty memory has bound = size - 1 >= mem_bound_min >= offset
          * (65535 or more with 64 KiB pages; a shrunk memory has a fixed size;
          * the memory never shrinks at run time; empty memory is caught
          * above), so addr + offset <= bound without wrapping iff
-         * addr <= bound - offset */
-        emit(ctx, rv_addi(RV_T4, RV_S4, -(int32_t)offset));
+         * addr <= bound - offset = s4 - (offset - adj) */
+        emit(ctx, rv_addi(RV_T4, RV_S4, -(int32_t)(offset - adj)));
         br_trap(ctx, rv_bltu(RV_T4, addr, rv_skip(1)), oob);
-    } else {
-        if (rv_fits12((int32_t)offset)) { /* offset >= 2^32 - 2048 */
-            emit(ctx, rv_addi(RV_T4, addr, (int32_t)offset));
+    } else { /* offset > adj: addr + offset <= bound iff t4 <= s4 */
+        if (rv_fits12((int32_t)(offset - adj))) { /* >= 2^32 - 2048 */
+            emit(ctx, rv_addi(RV_T4, addr, (int32_t)(offset - adj)));
         } else {
-            li(ctx, RV_T4, (uint32_t)offset);
+            li(ctx, RV_T4, (uint32_t)(offset - adj));
             emit(ctx, rv_add(RV_T4, addr, RV_T4));
         }
         br_trap(ctx, rv_bltu(RV_T4, addr, rv_skip(1)),
-                oob); /* addr + offset wrapped */
+                oob); /* addr + offset - adj wrapped: addr + offset too */
         br_trap(ctx, rv_bltu(RV_S4, RV_T4, rv_skip(1)), oob);
     }
     return 1;
@@ -3302,40 +3787,222 @@ static int bounds_check(em_t *ctx, unsigned addr, uint64_t offset)
 
 /**
  * struct mem_access - A load or store of linear memory.
+ * @ref: The load or store.
  * @addr: The address value.
+ * @value: The value stored, IR_NIL for a load.
  * @offset: The static offset.
  * @size: Bytes accessed.
  */
 typedef struct {
+    ir_ref ref;
     ir_ref addr;
+    ir_ref value;
     uint32_t offset;
     uint32_t size;
 } mem_access;
 
 /**
+ * const_address() - The native address of an access at a constant address.
+ * @ctx: Emitter state.
+ * @access: The access; its address is the constant @cval.
+ * @cval: The address.
+ * @base: Set to the base register of the load/store.
+ *
+ * Without bounds checks, or when the access is in bounds whatever the
+ * memory's size, no check is emitted and the constant goes into the offset:
+ * the base is the memory base itself. In bounds always: memory 0 does not
+ * start empty and the last byte accessed is at most mem_bound_min, the
+ * smallest bound a non-empty memory can have (the memory never shrinks at
+ * run time). Typical of the static data and the globals that clang places
+ * in the linear memory (i32.const 0, i32.load offset=1040).
+ *
+ * Return: The offset to use in the load/store, or SLOT_NONE if the access
+ *   needs the run-time check (nothing emitted).
+ */
+static uint32_t const_address(em_t *ctx, mem_access access, uint32_t cval,
+                              unsigned *base)
+{
+    const uint64_t eff = (uint64_t)cval + access.offset;
+    const uint64_t last = eff + access.size - 1U;
+    if (ctx->bounds &&
+        (ctx->w->init_pages_zero || last > ctx->w->mem_bound_min)) {
+        return SLOT_NONE;
+    }
+    if (eff <= RV_IMM12_MAX - 4U) { /* room for the high word at +4 */
+        *base = RV_S3;
+        return (uint32_t)eff;
+    }
+    li(ctx, ADDR_REG, (uint32_t)eff); /* without checks it wraps, as below */
+    emit(ctx, rv_add(ADDR_REG, ADDR_REG, RV_S3));
+    *base = ADDR_REG;
+    return 0;
+}
+
+/**
+ * addr_in_place() - Check whether the address may become the native one in
+ *   its own register.
+ * @ctx: Emitter state.
+ * @access: The access.
+ * @addr_reg: The register holding the address (rd_lo()).
+ *
+ * True if the access is the last use of the address (RA_LAST_A) or the
+ * address is in the scratch register t0 (spilled or a constant), unless the
+ * value stored is the address itself, still to be read. Then add a, a, s3
+ * is a c.add, and the base is a register ra.c may have put in x8..x15.
+ *
+ * Return: 1 if it may, else 0.
+ */
+static int addr_in_place(const em_t *ctx, mem_access access, unsigned addr_reg)
+{
+    if (addr_reg == RV_ZERO || access.value == access.addr) {
+        return 0;
+    }
+    return addr_reg == RV_T0 || (ctx->flags[access.ref] & RA_LAST_A) != 0;
+}
+
+/**
+ * checked_covers() - Check whether an access needs no bounds check.
+ * @ctx: Emitter state.
+ * @addr: The address value.
+ * @last: Offset of the last byte accessed from @addr.
+ *
+ * True if a check of @addr with a last byte at @last or beyond already
+ * passed in the current block: it proved addr + that offset <= bound, and
+ * the bound never decreases (the memory never shrinks), across calls and
+ * memory.grow too. Within a block the code runs in order: its only branches
+ * leave it, to the trap stubs. The table is cleared at each block start.
+ *
+ * Return: 1 if covered, else 0.
+ */
+static int checked_covers(const em_t *ctx, ir_ref addr, uint64_t last)
+{
+    for (unsigned idx = 0; idx < ctx->nchecked; idx++) {
+        if (ctx->checked[idx].addr == addr && ctx->checked[idx].last >= last) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/**
+ * checked_note() - Remember a bounds check emitted in the current block.
+ * @ctx: Emitter state.
+ * @addr: The address value.
+ * @last: Offset of the last byte checked (at most UINT32_MAX: a larger one
+ *   always traps, bounds_check()).
+ *
+ * Keeps the largest offset of each address; when the table is full, the
+ * entries are replaced in turn (a check that is forgotten is only emitted
+ * again).
+ */
+static void checked_note(em_t *ctx, ir_ref addr, uint64_t last)
+{
+    unsigned idx = 0;
+    while (idx < ctx->nchecked && ctx->checked[idx].addr != addr) {
+        idx++;
+    }
+    if (idx == ctx->nchecked) {
+        if (ctx->nchecked < NCHECKED) {
+            ctx->nchecked++;
+        } else {
+            idx = ctx->checked_next;
+            ctx->checked_next = (ctx->checked_next + 1U) % NCHECKED;
+        }
+        ctx->checked[idx].addr = addr;
+        ctx->checked[idx].last = 0;
+    }
+    if (last > ctx->checked[idx].last) {
+        ctx->checked[idx].last = (uint32_t)last;
+    }
+}
+
+/**
+ * hoisted_last() - The last byte to check for an access, hoisting the later
+ *   accesses' checks into it.
+ * @ctx: Emitter state.
+ * @access: The access, whose check is emitted.
+ * @last: Offset of its last byte from its address.
+ *
+ * The check takes the largest last byte of the following accesses through
+ * the same address value in the block, up to the first store (included) and
+ * not past an instruction with a side effect or another trap (a call,
+ * global.set, memory.grow, a division...). The loads in between have no
+ * side effect and raise the same trap: whichever access is out of bounds,
+ * the trap and the state it leaves are the same, only earlier. The table of
+ * checked_note() then spares their checks.
+ *
+ * Return: The offset of the last byte to check.
+ */
+static uint64_t hoisted_last(em_t *ctx, mem_access access, uint64_t last)
+{
+    const ir_func *func = ctx->f;
+    const ir_block *block = &func->blocks[ctx->cur];
+    for (ir_ref ref = access.ref + (ir_ref)ir_insn_len(func->insn[access.ref]);
+         ref < block->end; ref += (ir_ref)ir_insn_len(func->insn[ref])) {
+        const ir_insn insn = func->insn[ref];
+        const unsigned opcode = ir_op(insn);
+        const bool is_load = in_range(opcode, IR_OP_LOAD, IR_OP_LOAD32_U);
+        const bool is_store = in_range(opcode, IR_OP_STORE, IR_OP_STORE32);
+        if (!is_load && !is_store) {
+            if (ir_op_attr(opcode) & (IR_A_EFFECT | IR_A_TRAP)) {
+                break;
+            }
+            continue;
+        }
+        if (ir_a(insn) == access.addr) {
+            const uint64_t other = access_last(ctx, ref);
+            if (other > last) {
+                last = other;
+            }
+        }
+        if (is_store) {
+            break;
+        }
+    }
+    return last;
+}
+
+/**
  * mem_address() - Compute the native address of a memory access.
  * @ctx: Emitter state.
- * @access: The address value, the static offset and the bytes accessed.
+ * @access: The access.
+ * @base: Set to the base register of the load/store: s3 for a constant
+ *   address (const_address()), the address's own register if it dies here
+ *   (addr_in_place()), else ADDR_REG (s1).
  *
- * Leaves the address in t5, after the bounds check.
+ * Emits the bounds check, unless one in the block already covers the access
+ * (checked_covers()), covering the later ones too (hoisted_last()), then the
+ * address.
  *
  * Return: The offset to use in the load/store (12 bits, with room for a +4), or
  *   SLOT_NONE if the access always traps.
  */
-static uint32_t mem_address(em_t *ctx, mem_access access)
+static uint32_t mem_address(em_t *ctx, mem_access access, unsigned *base)
 {
     const ir_ref addr = access.addr;
     const uint32_t nbytes = access.size;
     uint32_t off = access.offset;
-    unsigned addr_reg = rd_lo(ctx, addr, RV_T0);
-    if (ctx->bounds &&
-        !bounds_check(ctx, addr_reg, (uint64_t)off + nbytes - 1U)) {
-        return SLOT_NONE;
+    uint32_t cval;
+    if (const32_of(ctx, addr, &cval)) {
+        uint32_t const_off = const_address(ctx, access, cval, base);
+        if (const_off != SLOT_NONE) {
+            return const_off;
+        }
     }
-    emit(ctx, rv_add(RV_T5, RV_S3, addr_reg));
+    unsigned addr_reg = rd_lo(ctx, addr, RV_T0);
+    const uint64_t last = (uint64_t)off + nbytes - 1U;
+    if (ctx->bounds && !checked_covers(ctx, addr, last)) {
+        const uint64_t hoisted = hoisted_last(ctx, access, last);
+        if (!bounds_check(ctx, addr_reg, hoisted)) {
+            return SLOT_NONE;
+        }
+        checked_note(ctx, addr, hoisted);
+    }
+    *base = addr_in_place(ctx, access, addr_reg) ? addr_reg : ADDR_REG;
+    emit(ctx, rv_add(*base, addr_reg, RV_S3));
     if (off > RV_IMM12_MAX - 4U) { /* room for the high word at +4 */
         li(ctx, RV_T4, off);
-        emit(ctx, rv_add(RV_T5, RV_T5, RV_T4));
+        emit(ctx, rv_add(*base, *base, RV_T4));
         off = 0;
     }
     return off;
@@ -3377,20 +4044,25 @@ static void emit_load(em_t *ctx, ir_ref ref)
     unsigned type = ir_ty(word);
     int full = opcode == IR_OP_LOAD;
     uint32_t count = full ? val_size(type) : form[opcode - IR_OP_LOAD].size;
-    uint32_t off = mem_address(ctx, (mem_access){
-                                        .addr = ir_a(word),
-                                        .offset = mem_offset(ctx, ref, word),
-                                        .size = count,
-                                    });
+    unsigned base;
+    uint32_t off = mem_address(ctx,
+                               (mem_access){
+                                   .ref = ref,
+                                   .addr = ir_a(word),
+                                   .value = IR_NIL,
+                                   .offset = mem_offset(ctx, ref, word),
+                                   .size = count,
+                               },
+                               &base);
     if (off == SLOT_NONE) {
         return;
     }
     unsigned dst_lo = wr_lo(ctx, ref);
     unsigned dst_hi = wr_hi(ctx, ref);
-    emit(ctx, form[opcode - IR_OP_LOAD].insn(dst_lo, RV_T5, (int32_t)off));
+    emit(ctx, form[opcode - IR_OP_LOAD].insn(dst_lo, base, (int32_t)off));
     if (full && is_wide(type)) {
         if (!is_narrow(ctx, ref)) {
-            emit(ctx, rv_lw(dst_hi, RV_T5, (int32_t)off + 4));
+            emit(ctx, rv_lw(dst_hi, base, (int32_t)off + 4));
         }
     } else if (!full && type == IR_T_I64 && !is_narrow(ctx, ref)) {
         /* sign-extend the loaded value (zero-extended ones are narrow) */
@@ -3418,18 +4090,23 @@ static void emit_store(em_t *ctx, ir_ref ref)
     unsigned vty = ty_of(ctx, val);
     int full = opcode == IR_OP_STORE;
     uint32_t count = full ? val_size(vty) : form[opcode - IR_OP_STORE].size;
-    uint32_t off = mem_address(ctx, (mem_access){
-                                        .addr = ir_a(word),
-                                        .offset = mem_offset(ctx, ref, word),
-                                        .size = count,
-                                    });
+    unsigned base;
+    uint32_t off = mem_address(ctx,
+                               (mem_access){
+                                   .ref = ref,
+                                   .addr = ir_a(word),
+                                   .value = val,
+                                   .offset = mem_offset(ctx, ref, word),
+                                   .size = count,
+                               },
+                               &base);
     if (off == SLOT_NONE) {
         return;
     }
-    emit(ctx, form[opcode - IR_OP_STORE].insn(rd_lo(ctx, val, RV_T2), RV_T5,
+    emit(ctx, form[opcode - IR_OP_STORE].insn(rd_lo(ctx, val, RV_T2), base,
                                               (int32_t)off));
     if (full && is_wide(vty)) {
-        emit(ctx, rv_sw(rd_hi(ctx, val, RV_T3), RV_T5, (int32_t)off + 4));
+        emit(ctx, rv_sw(rd_hi(ctx, val, RV_T3), base, (int32_t)off + 4));
     }
 }
 
@@ -3466,10 +4143,11 @@ static void emit_global(em_t *ctx, ir_ref ref)
     if (ctx->aux_check && idx == ctx->w->aux_stack_global) {
         /* aux stack check (aotfmt.tex "Auxiliary stack"): trap 13 if the
          * new stack pointer is <= the boundary, 14 if above the bottom */
-        emit(ctx, rv_lw(RV_T2, RV_S1, WAMR_EXEC_ENV_AUX_STACK_BOUNDARY));
+        load_exec_env(ctx, RV_T3);
+        emit(ctx, rv_lw(RV_T2, RV_T3, WAMR_EXEC_ENV_AUX_STACK_BOUNDARY));
         br_trap(ctx, rv_bgeu(RV_T2, src, rv_skip(1)),
                 WAMR_EXCE_AUX_STACK_OVERFLOW);
-        emit(ctx, rv_lw(RV_T2, RV_S1, WAMR_EXEC_ENV_AUX_STACK_BOTTOM));
+        emit(ctx, rv_lw(RV_T2, RV_T3, WAMR_EXEC_ENV_AUX_STACK_BOTTOM));
         br_trap(ctx, rv_bltu(RV_T2, src, rv_skip(1)),
                 WAMR_EXCE_AUX_STACK_UNDERFLOW);
     }
@@ -3495,14 +4173,14 @@ static void emit_mem_grow(em_t *ctx, ir_ref ref)
     emit(ctx, rv_mv(RV_A0, RV_S2));
     call_rt(ctx, WAMR_SYM_ENLARGE_MEMORY);
     emit(ctx, rv_andi(RV_A0, RV_A0, UINT8_MAX));
-    emit(ctx, rv_addi(RV_A2, RV_ZERO, -1));
+    emit(ctx, rv_addi(RES_LO, RV_ZERO, -1));
     uint32_t failed = fwd_br(ctx, rv_beq(RV_A0, RV_ZERO, 0));
-    emit(ctx, rv_lw(RV_A2, RV_S2, WAMR_INST_MEM_CUR_PAGE_COUNT));
+    emit(ctx, rv_lw(RES_LO, RV_S2, WAMR_INST_MEM_CUR_PAGE_COUNT));
     /* the delta lives in a callee-saved register or a slot */
     load_val(ctx, ir_a(insn), RV_T0, RV_T1);
-    emit(ctx, rv_sub(RV_A2, RV_A2, RV_T0));
+    emit(ctx, rv_sub(RES_LO, RES_LO, RV_T0));
     bind_br(ctx, failed);
-    store_val(ctx, ref, RV_A2, RV_A3);
+    store_val(ctx, ref, RES_LO, RES_HI);
     load_mem_regs(ctx);
 }
 
@@ -3540,7 +4218,8 @@ static int callee_type(em_t *ctx, ir_insn insn, wdec_functype_t *ftype)
 static void check_exception(em_t *ctx)
 {
     emit(ctx, rv_lbu(RV_T0, RV_S2, WAMR_INST_CUR_EXCEPTION));
-    cond_jump(ctx, rv_bne(RV_T0, RV_ZERO, rv_skip(1)), &ctx->ret0);
+    cond_jump(ctx, rv_bne(RV_T0, RV_ZERO, rv_skip(1)), &ctx->ret0,
+              fwd_bound_off(ctx, ctx->dry_ret0));
 }
 
 /**
@@ -3600,7 +4279,8 @@ static uint32_t argv_cells(const wdec_functype_t *ftype)
 static uint32_t store_argv(em_t *ctx, ir_ref ref, const wdec_functype_t *ftype)
 {
     uint32_t cell = 0;
-    emit(ctx, rv_lw(RV_T5, RV_S1, WAMR_EXEC_ENV_ARGV_BUF));
+    load_exec_env(ctx, RV_T5);
+    emit(ctx, rv_lw(RV_T5, RV_T5, WAMR_EXEC_ENV_ARGV_BUF));
     for (unsigned k = 0; k < ftype->param_count; k++) {
         load_val(ctx, ir_call_arg(ctx->f, ref, k), RV_T0, RV_T1);
         emit(ctx, rv_sw(RV_T0, RV_T5, (int32_t)(cell * 4U)));
@@ -3625,12 +4305,14 @@ static void finish_argv_call(em_t *ctx, ir_ref ref,
                              const wdec_functype_t *ftype)
 {
     emit(ctx, rv_andi(RV_A0, RV_A0, UINT8_MAX));
-    cond_jump(ctx, rv_beq(RV_A0, RV_ZERO, rv_skip(1)), &ctx->ret0);
+    cond_jump(ctx, rv_beq(RV_A0, RV_ZERO, rv_skip(1)), &ctx->ret0,
+              fwd_bound_off(ctx, ctx->dry_ret0));
     if (ftype->result_count) {
-        emit(ctx, rv_lw(RV_T5, RV_S1, WAMR_EXEC_ENV_ARGV_BUF));
-        emit(ctx, rv_lw(RV_A2, RV_T5, 0));
-        emit(ctx, rv_lw(RV_A3, RV_T5, 4));
-        store_val(ctx, ref, RV_A2, RV_A3);
+        load_exec_env(ctx, RV_T5);
+        emit(ctx, rv_lw(RV_T5, RV_T5, WAMR_EXEC_ENV_ARGV_BUF));
+        emit(ctx, rv_lw(RES_LO, RV_T5, 0));
+        emit(ctx, rv_lw(RES_HI, RV_T5, 4));
+        store_val(ctx, ref, RES_LO, RES_HI);
     }
 }
 
@@ -3674,7 +4356,7 @@ static void emit_call(em_t *ctx, ir_ref ref)
             return;
         }
         uint32_t cells = store_argv(ctx, ref, &ftype);
-        emit(ctx, rv_mv(RV_A0, RV_S1));
+        load_exec_env(ctx, RV_A0);
         li(ctx, RV_A1, fidx);
         li(ctx, RV_A2, cells);
         emit(ctx, rv_mv(RV_A3, RV_T5));
@@ -3682,7 +4364,7 @@ static void emit_call(em_t *ctx, ir_ref ref)
         finish_argv_call(ctx, ref, &ftype);
     } else {
         load_call_args(ctx, ref, &ftype);
-        emit(ctx, rv_mv(RV_A0, RV_S1));
+        load_exec_env(ctx, RV_A0);
         aotw_call(ctx->w, fidx - ctx->w->nimported_funcs);
         finish_wasm_call(ctx, ref, &ftype);
     }
@@ -3747,7 +4429,7 @@ static void emit_call_indirect(em_t *ctx, ir_ref ref)
     /* defined function: func_ptrs[f](exec_env, args...) */
     load_func_entry(ctx, WAMR_INST_FUNC_PTRS); /* t4 survives load_call_args */
     load_call_args(ctx, ref, &ftype);
-    emit(ctx, rv_mv(RV_A0, RV_S1));
+    load_exec_env(ctx, RV_A0);
     emit(ctx, rv_jalr(RV_RA, RV_T4, 0));
     finish_wasm_call(ctx, ref, &ftype);
 
@@ -3763,7 +4445,7 @@ static void emit_call_indirect(em_t *ctx, ir_ref ref)
         uint32_t cells = store_argv(ctx, ref, &ftype);
         emit(ctx, rv_mv(RV_A4, RV_T5));
         load_val(ctx, ir_b(insn), RV_A2, RV_A3);
-        emit(ctx, rv_mv(RV_A0, RV_S1));
+        load_exec_env(ctx, RV_A0);
         emit(ctx, rv_mv(RV_A1, RV_ZERO));
         li(ctx, RV_A3, cells);
         call_rt(ctx, WAMR_SYM_CALL_INDIRECT);
@@ -3792,11 +4474,15 @@ static void emit_return(em_t *ctx, ir_ref ref)
         load_val(ctx, ir_a(insn), RV_A0, RV_A1);
     }
     if (ctx->next != IR_NIL) {
-        jump(ctx, &ctx->ret);
+        aotw_jump_c(ctx->w, &ctx->ret, RV_ZERO,
+                    fwd_bound_off(ctx, ctx->dry_ret) <= RVC_CJ_REACH);
+        block_ends(ctx);
         return;
     }
-    aotw_bind(ctx->w, &ctx->ret);
+    note_dry(ctx, &ctx->dry_ret);
+    bind(ctx, &ctx->ret);
     epilogue(ctx);
+    block_ends(ctx);
 }
 
 /**
@@ -3843,7 +4529,9 @@ static void goto_block(em_t *ctx, ir_blk from, ir_blk dest, ir_blk next)
     edge_copies(ctx, (cfg_edge){ .from = from, .to = dest });
     ir_blk target = jump_target(ctx, dest);
     if (dest != next && target != next) {
-        jump(ctx, &ctx->blk[target]);
+        aotw_jump_c(ctx->w, &ctx->blk[target], RV_ZERO,
+                    fwd_bound(ctx, target) <= RVC_CJ_REACH);
+        block_ends(ctx);
     }
 }
 
@@ -3916,17 +4604,27 @@ static void emit_br_if(em_t *ctx, ir_ref ref)
     ir_insn insn = ctx->f->insn[ref];
     ir_blk taken = ir_b(insn);
     const cfg_edge taken_edge = { .from = cur, .to = taken };
+    const cfg_edge fall_edge = { .from = cur, .to = ir_c(insn) };
     ir_blk other = ir_c(insn);
     uint32_t branch = cond_branch(ctx, ir_a(insn));
+    /* inverted, the branch goes straight to the fall-through block: only if
+     * neither edge has copies. compile.c makes the fall-through block a
+     * fresh one with this block as its only predecessor (do_br_if(),
+     * do_if()), so it has no phis; checked anyway, so that a change of the
+     * IR costs a jump, not the copies */
     if ((taken == next || jump_target(ctx, taken) == next) &&
-        !needs_copies(ctx, taken_edge)) { /* inverse branch, fall into it */
+        !needs_copies(ctx, taken_edge) && !needs_copies(ctx, fall_edge)) {
         branch = rv_branch_invert(branch);
         taken = ir_c(insn);
         other = ir_b(insn);
     }
-    cond_jump(ctx, branch,
-              needs_copies(ctx, taken_edge) ? &ctx->ifstub[cur] :
-                                              blk_chain(ctx, taken));
+    if (needs_copies(ctx, taken_edge)) {
+        cond_jump(ctx, branch, &ctx->ifstub[cur],
+                  fwd_bound_off(ctx, ctx->dry_ifstub[cur]));
+    } else {
+        cond_jump(ctx, branch, blk_chain(ctx, taken),
+                  fwd_bound(ctx, jump_target(ctx, taken)));
+    }
     goto_block(ctx, cur, other, next);
 }
 
@@ -3962,13 +4660,18 @@ static void emit_br_table(em_t *ctx, ir_ref ref)
 
     unsigned src = rd_lo(ctx, ir_a(insn), RV_T0);
     li(ctx, RV_T1, count - 1U);
-    cond_jump(ctx, rv_bgeu(src, RV_T1, rv_skip(1)),
-              table_chain(ctx, cur, ir_succ(func, cur, count - 1U)));
+    const ir_blk dflt = ir_succ(func, cur, count - 1U);
+    cond_jump(ctx, rv_bgeu(src, RV_T1, rv_skip(1)), table_chain(ctx, cur, dflt),
+              needs_copies(ctx, (cfg_edge){ .from = cur, .to = dflt }) ?
+                  UINT32_MAX :
+                  fwd_bound(ctx, jump_target(ctx, dflt)));
     emit(ctx, rv_slli(RV_T0, src, 2));
-    emit(ctx, rv_auipc(RV_T1, 0));
-    emit(ctx, rv_add(RV_T1, RV_T1, RV_T0));
-    /* the table starts after this auipc, add and jalr */
-    emit(ctx, rv_jalr(RV_ZERO, RV_T1, 3 * RV_INSN_BYTES));
+    const uint32_t base = aotw_code_pos(ctx->w);
+    emit32(ctx, rv_auipc(RV_T1, 0));
+    emit(ctx, rv_add(RV_T1, RV_T1, RV_T0)); /* may be 16-bit */
+    /* the table starts after this jalr; its entries, jal, are 32-bit */
+    const uint32_t table = aotw_code_pos(ctx->w) + RV_INSN_BYTES;
+    emit32(ctx, rv_jalr(RV_ZERO, RV_T1, (int32_t)(table - base)));
     for (unsigned k = 0; k + 1U < count; k++) {
         jump(ctx, table_chain(ctx, cur, ir_succ(func, cur, k)));
     }
@@ -3976,40 +4679,77 @@ static void emit_br_table(em_t *ctx, ir_ref ref)
         ir_blk target = ir_succ(func, cur, k);
         if (needs_copies(ctx, (cfg_edge){ .from = cur, .to = target }) &&
             chain_pending(ctx->edge_stub[target])) {
-            aotw_bind(ctx->w, &ctx->edge_stub[target]);
+            bind(ctx, &ctx->edge_stub[target]);
             goto_block(ctx, cur, target, IR_NIL);
         }
     }
     for (unsigned k = 0; k < count; k++) {
         aotw_chain_init(&ctx->edge_stub[ir_succ(func, cur, k)]);
     }
+    block_ends(ctx); /* after a jal of the table or of a copy stub */
 }
 
 /**
- * emit_param() - Store a parameter to its location on entry.
+ * param_source() - Where one word of a parameter arrives.
  * @ctx: Emitter state.
- * @ref: Reference of the instruction.
+ * @place: The parameter's place (abi_place()).
+ * @high: 1 for the high word.
  *
- * All PARAMs are at the start of the entry block, before anything clobbers
- * a1-a7.
+ * Return: Its argument register, or LOC_MEM and its offset from sp: the
+ *   caller's stack arguments are above the frame.
  */
-static void emit_param(em_t *ctx, ir_ref ref)
+static uint32_t param_source(const em_t *ctx, place_t place, bool high)
 {
-    ir_insn insn = ctx->f->insn[ref];
-    abi_cursor next = ABI_CURSOR_START;
-    place_t place = { -1, -1, 0, 0 };
-    for (unsigned k = 0; k <= ir_a(insn) && k < ctx->ft.param_count; k++) {
-        place = abi_place(ctx->ft.params[k], &next);
+    const int reg = high ? place.reg_hi : place.reg_lo;
+    if (reg >= 0) {
+        return (uint32_t)reg;
     }
-    unsigned reg_lo = place_lo(place);
-    unsigned reg_hi = place_hi(place);
-    if (place.reg_lo < 0) {
-        lw_at(ctx, reg_lo, RV_SP, ctx->frame + place.stk_lo);
+    return LOC_MEM | (ctx->frame + (high ? place.stk_hi : place.stk_lo));
+}
+
+/**
+ * emit_params() - Move every parameter to its location.
+ * @ctx: Emitter state, at the first PARAM of the entry block.
+ *
+ * The PARAMs are the first instructions of the entry block, in order
+ * (compile.c, emit_entry()), and nothing else is live until the last one:
+ * all the parameters move at once, as a parallel copy, from their argument
+ * registers (a1..a7: exec_env in a0 is already in s1) or stack slots to
+ * the locations ra.c gave them. A location can be another parameter's
+ * argument register, now that parameters not live across a call may be in
+ * a0..a5: parallel_copy() orders the moves and breaks the cycles.
+ */
+static void emit_params(em_t *ctx)
+{
+    const ir_func *func = ctx->f;
+    uint32_t count = 0;
+    for (ir_ref ref = func->blocks[ctx->cur].first;
+         ref < func->blocks[ctx->cur].end &&
+         ir_op(func->insn[ref]) == IR_OP_PARAM;
+         ref += (ir_ref)ir_insn_len(func->insn[ref])) {
+        const ir_insn insn = func->insn[ref];
+        abi_cursor next = ABI_CURSOR_START;
+        place_t place = { -1, -1, 0, 0 };
+        for (unsigned k = 0; k <= ir_a(insn) && k < ctx->ft.param_count; k++) {
+            place = abi_place(ctx->ft.params[k], &next);
+        }
+        for (int high = 0; high <= is_wide(ir_ty(insn)); high++) {
+            pmove_t move = { word_loc(ctx, ref, high), 0, 0, 0 };
+            if (move.dst == SLOT_NONE) {
+                continue; /* never used, or a narrow high word */
+            }
+            move.src = param_source(ctx, place, high);
+            if (move.src == move.dst) {
+                continue;
+            }
+            if (count >= ctx->max_moves) {
+                fail(ctx, WASMC_ERR_IR_STATE);
+                return;
+            }
+            ctx->moves[count++] = move;
+        }
     }
-    if (is_wide(ir_ty(insn)) && place.reg_hi < 0 && !is_narrow(ctx, ref)) {
-        lw_at(ctx, reg_hi, RV_SP, ctx->frame + place.stk_hi);
-    }
-    store_val(ctx, ref, reg_lo, reg_hi);
+    parallel_copy(ctx, count);
 }
 
 /**
@@ -4028,14 +4768,17 @@ static void emit_insn(em_t *ctx, ir_ref ref)
     }
     switch (opcode) {
     case IR_OP_PARAM:
-        emit_param(ctx, ref);
+        if (!ctx->params_done) { /* all of them at the first one */
+            emit_params(ctx);
+            ctx->params_done = 1;
+        }
         return;
     case IR_OP_SELECT:
         emit_select(ctx, ref);
         return;
     case IR_OP_MEM_SIZE:
-        emit(ctx, rv_lw(RV_A2, RV_S2, WAMR_INST_MEM_CUR_PAGE_COUNT));
-        store_val(ctx, ref, RV_A2, RV_A3);
+        emit(ctx, rv_lw(RES_LO, RV_S2, WAMR_INST_MEM_CUR_PAGE_COUNT));
+        store_val(ctx, ref, RES_LO, RES_HI);
         return;
     case IR_OP_MEM_GROW:
         emit_mem_grow(ctx, ref);
@@ -4064,6 +4807,7 @@ static void emit_insn(em_t *ctx, ir_ref ref)
         return;
     case IR_OP_UNREACHABLE:
         jump_trap(ctx, WAMR_EXCE_UNREACHABLE);
+        block_ends(ctx);
         return;
     default:
         break;
@@ -4098,7 +4842,8 @@ static void emit_trailer(em_t *ctx)
     for (unsigned k = 0; k < func->nlayout; k++) {
         ir_blk blk = func->layout[k];
         if (ctx->ifstub[blk] != AOTW_CHAIN_EMPTY) {
-            aotw_bind(ctx->w, &ctx->ifstub[blk]);
+            note_dry(ctx, &ctx->dry_ifstub[blk]);
+            bind(ctx, &ctx->ifstub[blk]);
             goto_block(ctx, blk, ifstub_target(ctx, blk), IR_NIL);
         }
     }
@@ -4106,29 +4851,34 @@ static void emit_trailer(em_t *ctx)
     for (unsigned id = 0; id < NTRAPS; id++) {
         if (ctx->trap[id] != AOTW_CHAIN_EMPTY) {
             any_trap = 1;
-            aotw_bind(ctx->w, &ctx->trap[id]);
+            note_dry(ctx, &ctx->dry_trap[id]);
+            bind(ctx, &ctx->trap[id]);
             emit(ctx, rv_addi(RV_A1, RV_ZERO, (int32_t)id));
-            jump(ctx, &ctx->raise);
+            aotw_jump_c(ctx->w, &ctx->raise, RV_ZERO,
+                        fwd_bound_off(ctx, ctx->dry_raise) <= RVC_CJ_REACH);
         }
     }
     if (any_trap) { /* falls into ret0 */
-        aotw_bind(ctx->w, &ctx->raise);
+        note_dry(ctx, &ctx->dry_raise);
+        bind(ctx, &ctx->raise);
         emit(ctx, rv_mv(RV_A0, RV_S2));
         call_rt(ctx, WAMR_SYM_SET_EXCEPTION_WITH_ID);
     }
     if (any_trap || ctx->ret0 != AOTW_CHAIN_EMPTY) {
-        aotw_bind(ctx->w, &ctx->ret0);
+        note_dry(ctx, &ctx->dry_ret0);
+        bind(ctx, &ctx->ret0);
         emit(ctx, rv_mv(RV_A0, RV_ZERO));
         emit(ctx, rv_mv(RV_A1, RV_ZERO));
         if (!(ctx->ret &
               AOTW_CHAIN_PENDING)) { /* inline after the last block */
-            jump(ctx, &ctx->ret);
+            aotw_jump_c(ctx->w, &ctx->ret, RV_ZERO, false); /* backward */
             return;
         }
     } else if (!chain_pending(ctx->ret)) {
         return; /* no jump to a shared epilogue */
     }
-    aotw_bind(ctx->w, &ctx->ret);
+    note_dry(ctx, &ctx->dry_ret);
+    bind(ctx, &ctx->ret);
     epilogue(ctx);
 }
 
@@ -4191,6 +4941,73 @@ static void thread_blocks(em_t *ctx)
 }
 
 /**
+ * trap_island() - Copy the wanted trap stubs here, if nothing falls through.
+ * @ctx: Emitter state.
+ * @layout_idx: Layout index of the block about to start.
+ *
+ * Called between two blocks, before the next one is bound. In a function
+ * too large for short branches, a trap branch is the inverted branch over a
+ * jal to the stub at the end (8 bytes); with a copy of the stub (li a1, id;
+ * j raise) within 4 KiB behind, it is one short branch (br_trap()). The
+ * copies go where nothing falls into them: after a jump that ends a block
+ * and where no jump lands (free), or else behind a jump over them (forced:
+ * 4 bytes more and a jump on the path), once TRAP_ISLAND_MIN trap branches
+ * in the long form show that the code here has enough checks to pay for
+ * it. The real pass replays the islands of the sizing pass (em_t.island),
+ * so that it is nowhere larger than the sizing pass (fwd_bound()).
+ */
+static void trap_island(em_t *ctx, unsigned layout_idx)
+{
+    const ir_blk blk = ctx->f->layout[layout_idx];
+    const ir_blk prev = layout_idx ? ctx->f->layout[layout_idx - 1U] : IR_NIL;
+    const uint32_t pos = aotw_code_pos(ctx->w);
+    const int free_here = pos == ctx->dead_pos && pos != ctx->bound_pos;
+    if (ctx->short_br) {
+        return;
+    }
+    uint32_t want = ctx->want_traps;
+    int forced = !free_here;
+    if (ctx->replay) { /* the sizing pass's island, or none */
+        want = ctx->island[blk] & ~ISLAND_FORCED;
+        forced = (ctx->island[blk] & ISLAND_FORCED) != 0;
+        if (want && !forced && !free_here) {
+            fail(ctx, WASMC_ERR_IR_STATE); /* the passes differ */
+            return;
+        }
+    } else {
+        ctx->island[blk] = 0;
+        if (!want || (forced && ctx->long_traps < TRAP_ISLAND_MIN)) {
+            return;
+        }
+        ctx->island[blk] = want | (forced ? ISLAND_FORCED : 0U);
+    }
+    if (!want) {
+        return;
+    }
+    uint32_t over = NO_POS;
+    if (forced) {
+        over = fwd_j(ctx);
+    }
+    for (unsigned id = 0; id < NTRAPS; id++) {
+        if (want & (1U << id)) {
+            ctx->near_trap[id] = aotw_code_pos(ctx->w);
+            emit(ctx, rv_addi(RV_A1, RV_ZERO, (int32_t)id));
+            /* the island is after the previous block's start: the bound
+             * from there holds (fwd_bound_from()) */
+            aotw_jump_c(ctx->w, &ctx->raise, RV_ZERO,
+                        fwd_bound_from(ctx, prev, ctx->dry_raise) <=
+                            RVC_CJ_REACH);
+        }
+    }
+    ctx->want_traps = 0;
+    ctx->long_traps = 0;
+    block_ends(ctx);
+    if (over != NO_POS) {
+        bind_j(ctx, over);
+    }
+}
+
+/**
  * emit_body() - Emit the prologue, the blocks and the trailer.
  * @ctx: Emitter state.
  *
@@ -4206,7 +5023,22 @@ static void emit_body(em_t *ctx)
     }
     for (unsigned id = 0; id < NTRAPS; id++) {
         aotw_chain_init(&ctx->trap[id]);
+        ctx->near_trap[id] = NO_POS;
     }
+    ctx->params_done = 0;
+    if (ctx->w->dry) { /* labels not bound in the sizing pass: unknown */
+        for (unsigned id = 0; id < NTRAPS; id++) {
+            ctx->dry_trap[id] = NO_POS;
+        }
+        for (unsigned blk = 0; blk < func->nblocks; blk++) {
+            ctx->dry_ifstub[blk] = NO_POS;
+        }
+        ctx->dry_raise = ctx->dry_ret0 = ctx->dry_ret = NO_POS;
+    }
+    ctx->want_traps = 0;
+    ctx->long_traps = 0;
+    ctx->dead_pos = NO_POS;
+    ctx->bound_pos = NO_POS;
     aotw_chain_init(&ctx->raise);
     aotw_chain_init(&ctx->ret0);
     aotw_chain_init(&ctx->ret);
@@ -4220,7 +5052,13 @@ static void emit_body(em_t *ctx)
         }
         ctx->cur = blk;
         ctx->next = next_pos < func->nlayout ? func->layout[next_pos] : IR_NIL;
-        aotw_bind(ctx->w, &ctx->blk[blk]);
+        trap_island(ctx, k);
+        bind(ctx, &ctx->blk[blk]);
+        if (ctx->w->dry) {
+            ctx->dry_off[blk] = aotw_code_pos(ctx->w);
+        }
+        ctx->nchecked = 0; /* checks hold within a block only */
+        ctx->checked_next = 0;
         if (ctx->skip[blk]) {
             continue; /* its code would be a jump to the next block */
         }
@@ -4264,6 +5102,8 @@ wasmc_err_t emit_func(ir_func *func, const wdec_module_t *mod, uint32_t funcidx,
     ctx.funcidx = funcidx;
     ctx.bounds = !(flags & WASMC_OPT_NO_BOUNDS_CHECKS);
     ctx.aux_check = !(flags & WASMC_OPT_NO_AUX_STACK_CHECK);
+    ctx.stress_regs = (flags & WASMC_OPT_STRESS_REGS) != 0;
+
     ctx.ft = *ftype;
 
     /* the builder's scratch data is dead: reuse the whole scratch region */
@@ -4274,6 +5114,8 @@ wasmc_err_t emit_func(ir_func *func, const wdec_module_t *mod, uint32_t funcidx,
         return ir_scratch_err(func);
     }
     wasmc_err_t err = scan_func(&ctx);
+    ctx.bound_adj = writer->mem_bound_min >= 3U && ctx.last3 > ctx.last0 ? 3U :
+                                                                           0U;
     if (err) {
         return err;
     }
@@ -4290,6 +5132,9 @@ wasmc_err_t emit_func(ir_func *func, const wdec_module_t *mod, uint32_t funcidx,
         ARR_THREAD,
         ARR_IFSTUB,
         ARR_SKIP,
+        ARR_DRY_OFF,
+        ARR_ISLAND,
+        ARR_DRY_IFSTUB,
         ARR_COUNT
     };
     const ir_layout arrays[ARR_COUNT] = {
@@ -4301,6 +5146,9 @@ wasmc_err_t emit_func(ir_func *func, const wdec_module_t *mod, uint32_t funcidx,
         [ARR_THREAD] = IR_ARRAY(uint16_t, nblocks),
         [ARR_IFSTUB] = IR_ARRAY(uint32_t, nblocks),
         [ARR_SKIP] = IR_ARRAY(uint8_t, nblocks),
+        [ARR_DRY_OFF] = IR_ARRAY(uint32_t, nblocks),
+        [ARR_ISLAND] = IR_ARRAY(uint32_t, nblocks),
+        [ARR_DRY_IFSTUB] = IR_ARRAY(uint32_t, nblocks),
     };
     ir_scratch_reserve(func, ra_result_bytes(func) +
                                  ir_scratch_bytes(arrays, ARR_COUNT) + MEM_PAD);
@@ -4314,8 +5162,12 @@ wasmc_err_t emit_func(ir_func *func, const wdec_module_t *mod, uint32_t funcidx,
     ctx.thread = ir_scratch_alloc(func, arrays[ARR_THREAD]);
     ctx.ifstub = ir_scratch_alloc(func, arrays[ARR_IFSTUB]);
     ctx.skip = ir_scratch_alloc(func, arrays[ARR_SKIP]);
+    ctx.dry_off = ir_scratch_alloc(func, arrays[ARR_DRY_OFF]);
+    ctx.island = ir_scratch_alloc(func, arrays[ARR_ISLAND]);
+    ctx.dry_ifstub = ir_scratch_alloc(func, arrays[ARR_DRY_IFSTUB]);
     if (!ctx.blk || !ctx.edge_stub || !ctx.moves || !ctx.thread ||
-        !ctx.ifstub || !ctx.skip) {
+        !ctx.ifstub || !ctx.skip || !ctx.dry_off || !ctx.island ||
+        !ctx.dry_ifstub) {
         return ir_scratch_err(func);
     }
     thread_blocks(&ctx);
@@ -4329,6 +5181,8 @@ wasmc_err_t emit_func(ir_func *func, const wdec_module_t *mod, uint32_t funcidx,
         return ctx.err;
     }
     ctx.short_br = size < RV_BRANCH_REACH && !(flags & WASMC_OPT_LONG_BRANCHES);
+    ctx.replay = 1; /* dry_off and island are filled */
+    ctx.fwd_cjumps = !(flags & WASMC_OPT_NO_FWD_CJUMPS);
 
     aotw_func_begin(writer);
     emit_body(&ctx);

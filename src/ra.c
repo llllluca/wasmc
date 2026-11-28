@@ -24,6 +24,12 @@ typedef struct {
     uint32_t end; /* last position in the loop */
 } ra_loop;
 
+/* an instruction with scratch registers (ra_target.scratch) */
+typedef struct {
+    uint32_t pos;
+    uint32_t regs;
+} ra_scratch;
+
 /* an interval holding registers */
 typedef struct {
     ir_ref val;
@@ -105,6 +111,9 @@ typedef struct {
     uint32_t *loop_end; /* per loop header: last position in the loop */
     uint32_t *calls; /* positions of the calls, sorted */
     uint32_t ncalls;
+    ra_scratch *scratch; /* instructions with scratch registers, sorted */
+    uint32_t nscratch;
+    uint32_t scratch_all; /* the union of their registers */
     ra_loop *loops; /* sorted by header */
     uint32_t nloops;
     uint32_t callee_mask;
@@ -240,11 +249,19 @@ static void back_edges(ra_state *state, unsigned layout_idx)
     }
 }
 
+/* the scratch registers of instruction `ref`, 0 if none */
+static uint32_t scratch_regs(const ra_state *state, ir_ref ref)
+{
+    const ra_target *target = state->target;
+    return target->scratch ? target->scratch(target->ctx, ref) : 0U;
+}
+
 /* uses, calls and back edges */
 static void collect_uses(ra_state *state)
 {
     ir_func *func = state->func;
     state->ncalls = 0;
+    state->nscratch = 0;
     for (unsigned k = 0; k < func->nlayout; k++) {
         ir_blk blk = func->layout[k];
         const ir_block *block = &func->blocks[blk];
@@ -252,6 +269,9 @@ static void collect_uses(ra_state *state)
              i += (ir_ref)ir_insn_len(func->insn[i])) {
             if (state->target->is_call(state->target->ctx, i)) {
                 state->ncalls++;
+            }
+            if (scratch_regs(state, i)) {
+                state->nscratch++;
             }
             insn_uses(state, i);
         }
@@ -274,10 +294,14 @@ static wasmc_err_t collect_calls_and_loops(ra_state *state)
         ir_scratch_alloc(func, IR_ARRAY(uint32_t, state->ncalls + 1U));
     state->loops =
         ir_scratch_alloc(func, IR_ARRAY(ra_loop, state->nloops + 1U));
-    if (!state->calls || !state->loops) {
+    state->scratch =
+        ir_scratch_alloc(func, IR_ARRAY(ra_scratch, state->nscratch + 1U));
+    if (!state->calls || !state->loops || !state->scratch) {
         return ir_scratch_err(func);
     }
-    state->ncalls = state->nloops = 0;
+    const bool any_scratch = state->nscratch != 0; /* else no 2nd query */
+    state->ncalls = state->nloops = state->nscratch = 0;
+    state->scratch_all = 0;
     for (unsigned k = 0; k < func->nlayout; k++) {
         ir_blk blk = func->layout[k];
         const ir_block *block = &func->blocks[blk];
@@ -289,6 +313,12 @@ static wasmc_err_t collect_calls_and_loops(ra_state *state)
              i += (ir_ref)ir_insn_len(func->insn[i])) {
             if (state->target->is_call(state->target->ctx, i)) {
                 state->calls[state->ncalls++] = (2U * i) + 1U;
+            }
+            const uint32_t regs = any_scratch ? scratch_regs(state, i) : 0U;
+            if (regs) {
+                state->scratch[state->nscratch++] =
+                    (ra_scratch){ (2U * i) + 1U, regs };
+                state->scratch_all |= regs;
             }
         }
     }
@@ -332,6 +362,32 @@ static uint32_t extend_through_loops(const ra_state *state, ra_span live)
         }
     }
     return last_use;
+}
+
+/* The scratch registers of the instructions in [start, end] (the bounds
+ * included: an instruction's result may not be in its own scratch
+ * registers either). Sorted by position: a binary search, then a walk that
+ * stops once every scratch register is found. */
+static uint32_t scratch_in(const ra_state *state, ra_span live)
+{
+    uint32_t low = 0;
+    uint32_t high = state->nscratch;
+    while (low < high) {
+        uint32_t mid = (low + high) / 2U;
+        if (state->scratch[mid].pos < live.start) {
+            low = mid + 1U;
+        } else {
+            high = mid;
+        }
+    }
+    uint32_t regs = 0;
+    for (uint32_t j = low;
+         j < state->nscratch && state->scratch[j].pos <= live.end &&
+         regs != state->scratch_all;
+         j++) {
+        regs |= state->scratch[j].regs;
+    }
+    return regs;
 }
 
 /* frees the registers of the intervals that end before `pos` */
@@ -442,13 +498,14 @@ static unsigned phi_hint(const ra_state *state, const ir_block *blk,
     return count;
 }
 
-/* the first free registers of `regs`, after the `count` already taken */
-static unsigned take_free(const ra_state *state, const uint8_t *regs,
-                          unsigned nregs, uint8_t *got, unsigned count,
-                          unsigned need)
+/* the first free eligible registers of `regs`, after the `count` already
+ * taken */
+static unsigned take_free(const ra_state *state, const ra_request *req,
+                          const uint8_t *regs, unsigned nregs, uint8_t *got,
+                          unsigned count)
 {
-    for (unsigned reg = 0; reg < nregs && count < need; reg++) {
-        if (state->free_regs & (1U << regs[reg])) {
+    for (unsigned reg = 0; reg < nregs && count < req->need; reg++) {
+        if (state->free_regs & req->elig & (1U << regs[reg])) {
             got[count++] = regs[reg];
         }
     }
@@ -467,10 +524,10 @@ static wasmc_err_t assign_registers(ra_state *state, const ir_block *blk,
         count = phi_hint(state, blk, req, got);
     }
     if (!req->cross) {
-        count = take_free(state, target->caller, target->ncaller, got, count,
-                          req->need);
+        count =
+            take_free(state, req, target->caller, target->ncaller, got, count);
     }
-    take_free(state, target->callee, target->ncallee, got, count, req->need);
+    take_free(state, req, target->callee, target->ncallee, got, count);
     uint32_t regs = (1U << got[0]) | (req->need == 2U ? 1U << got[1] : 0U);
     state->out->reg_lo[req->val] = got[0];
     state->out->reg_hi[req->val] = req->need == 2U ? got[1] : 0;
@@ -482,6 +539,66 @@ static wasmc_err_t assign_registers(ra_state *state, const ir_block *blk,
     state->act[state->nact++] =
         (ra_active){ req->val, req->live.start, req->live.end, regs };
     return WASMC_OK;
+}
+
+/* The value takes the register(s) of an operand whose interval ends at its
+ * definition, if ra_target.may_reuse accepts it: one register for one, a
+ * pair for a pair (low for low, high for high). The operand's active
+ * interval is replaced by the value's. Returns true if done. */
+static bool reuse_operand(ra_state *state, const ra_request *req,
+                          uint32_t def_pos)
+{
+    const ra_target *target = state->target;
+    const ir_func *func = state->func;
+    if (!target->may_reuse || ir_in_phi_region(func, req->val)) {
+        return false;
+    }
+    const ir_insn insn = func->insn[req->val];
+    const unsigned mask = ir_op_vmask(ir_op(insn));
+    const ir_ref ops[2] = { (mask & IR_M_A) ? ir_a(insn) : IR_NIL,
+                            (mask & IR_M_B) ? ir_b(insn) : IR_NIL };
+    if (!target->may_reuse(target->ctx, req->val)) {
+        return false;
+    }
+    for (unsigned idx = 0; idx < 2U; idx++) {
+        /* its interval can end here only if its last use is here: the end
+         * through loops is at or after it, and it is used here (a spilled
+         * value's end[] has SPILLED set: never a position). Skips the scan
+         * for the operands that live on, constants, spilled values */
+        if (ops[idx] == IR_NIL || state->end[ops[idx]] != def_pos) {
+            continue;
+        }
+        for (unsigned act_idx = 0; act_idx < state->nact; act_idx++) {
+            ra_active *act = &state->act[act_idx];
+            if (act->val != ops[idx] || act->end != def_pos ||
+                count_regs(act->regs) != req->need ||
+                (act->regs & ~req->elig)) {
+                continue;
+            }
+            state->out->reg_lo[req->val] = state->out->reg_lo[ops[idx]];
+            state->out->reg_hi[req->val] =
+                req->need == 2U ? state->out->reg_hi[ops[idx]] : 0;
+            *act = (ra_active){ req->val, req->live.start, req->live.end,
+                                act->regs };
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Sets RA_LAST_A on the instruction at `end`, the end of the interval of
+ * `val`, if `val` is its operand a. Phis are at even positions. */
+static void mark_last_use(ra_state *state, ir_ref val, uint32_t end)
+{
+    uint8_t *flags = state->target->flags;
+    if (!flags || !(end & 1U)) {
+        return;
+    }
+    const ir_ref user = (ir_ref)(end / 2U);
+    const ir_insn insn = state->func->insn[user];
+    if ((ir_op_vmask(ir_op(insn)) & IR_M_A) && ir_a(insn) == val) {
+        flags[user] |= RA_LAST_A;
+    }
 }
 
 /* Allocates the value `val` defined at `def_pos` in block `blk`. */
@@ -500,13 +617,17 @@ static wasmc_err_t allocate(ra_state *state, const ir_block *blk, ir_ref val,
     req.val = val;
     req.live = (ra_span){ def_pos, state->end[val] };
     req.live.end = extend_through_loops(state, req.live);
-    req.cross = ir_op(func->insn[val]) == IR_OP_PARAM ||
-                crosses(state->calls, state->ncalls, req.live);
+    req.cross = crosses(state->calls, state->ncalls, req.live);
     req.need = value_words(state->target, func, val);
     req.elig = req.cross ? state->callee_mask :
                            state->callee_mask | state->caller_mask;
+    req.elig &= ~scratch_in(state, req.live);
 
+    mark_last_use(state, val, req.live.end);
     expire(state, def_pos); /* free after the last use */
+    if (reuse_operand(state, &req, def_pos)) {
+        return WASMC_OK;
+    }
     if (count_regs(state->free_regs & req.elig) < req.need &&
         spill(state, &req)) {
         return WASMC_OK;

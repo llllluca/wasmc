@@ -1,6 +1,6 @@
 ---
 subtitle: On-device compile vs wamrc AOT and the WAMR interpreter
-date: 2026-11-21
+date: 2026-11-29
 ---
 
 # wasmc on the ESP32-C3
@@ -23,15 +23,15 @@ runs.
 
 ## Summary
 
-- wasmc AOT vs interpreter: **10.2× faster** (run time, geometric mean of 47 modules)
-- wasmc AOT vs wamrc AOT: **18% slower** (run time, geometric mean of 47 modules)
-- wasmc AOT file size: **3% smaller than wamrc's** (geometric mean of 47 modules)
-- On-device compile, 47 modules: **24.4 ms** median time, **6.4 KB** median heap peak
+- wasmc AOT vs interpreter: **12.7× faster** (run time, geometric mean of 47 modules)
+- wasmc AOT vs wamrc AOT: **1.06× faster** (run time, geometric mean of 47 modules; wasmc faster on 25, slower on 18; from 0.53× to 2.08×)
+- wasmc AOT file size: **33% smaller than wamrc's** (geometric mean of 47 modules)
+- On-device compile, 47 modules: **29.0 ms** median time, **6.4 KB** median heap peak
 
   |              | min| 25%|median| 75%|  max|mean (arith.)|
   |:-------------|---:|---:|-----:|---:|----:|------------:|
-  |Time (ms)     |10.5|15.0|  24.4|43.4|162.9|         41.3|
-  |Heap peak (KB)| 3.3| 4.4|   6.4|22.6|186.2|         19.8|
+  |Time (ms)     |12.6|17.9|  29.0|50.6|172.5|         47.3|
+  |Heap peak (KB)| 2.7| 4.4|   6.4|18.4|194.1|         18.3|
 
 - Correctness: **47 of 47** modules return the same result in all 3 modes (interpreter, wamrc AOT, wasmc AOT)
 
@@ -81,16 +81,16 @@ The figures come from these runs of `scripts/run.sh`, one per mode and
 suite. Each results directory, in `results/`, holds per module the raw
 measures the board printed (`<module>.out`) and the build and flash log
 (`<module>.log`).
-The runs were made on 2026-11-21, from 16:39 to 17:17; the firmware (with WAMR and wasmc) was built with `-O2`; each module ran 3 times in a row after one boot.
+The runs were made on 2026-11-29, from 11:00 to 11:37; the firmware (with WAMR and wasmc) was built with `-O2`; each module ran 3 times in a row after one boot.
 
 | Mode        | Suite      | Modules | Results directory        |
 |:------------|:-----------|--------:|:-------------------------|
-| wasmc AOT   | embench    |      19 | `wasmc-20261121-163913`  |
-| wasmc AOT   | sightglass |      28 | `wasmc-20261121-164626`  |
-| wamrc AOT   | embench    |      19 | `aot-20261121-165600`    |
-| wamrc AOT   | sightglass |      28 | `aot-20261121-170235`    |
-| interpreter | embench    |      19 | `interp-20261121-171058` |
-| interpreter | sightglass |      28 | `interp-20261121-171758` |
+| wasmc AOT   | embench    |      19 | `wasmc-20261129-110053`  |
+| wasmc AOT   | sightglass |      28 | `wasmc-20261129-110722`  |
+| wamrc AOT   | embench    |      19 | `aot-20261129-111647`    |
+| wamrc AOT   | sightglass |      28 | `aot-20261129-112238`    |
+| interpreter | embench    |      19 | `interp-20261129-113109` |
+| interpreter | sightglass |      28 | `interp-20261129-113726` |
 
 ### How the modules were built
 
@@ -116,4 +116,28 @@ The modules are C benchmarks compiled to WebAssembly by `suites/build.sh`
   `__data_end` exported, so that wamrc and wasmc can shrink the linear
   memory to what the module uses.
 
-This document was generated on 2026-11-21 17:57:35 by `scripts/summary.py`.
+### How wamrc compiled them
+
+For the wamrc AOT mode, each module on the host is compiled with:
+
+```
+wamrc \
+    --target=riscv32 \
+    --target-abi=ilp32 \
+    --cpu=generic-rv32 \
+    --cpu-features=+m,+c \
+    -o module.aot module.wasm
+```
+
+The options it leaves out keep wamrc's defaults (wamrc 2.4.4):
+
+- `--opt-level=3`: LLVM's `-O3`, optimized for speed, with
+  loop unrolling and vectorization on. It explains most of the gap in size
+  between wamrc's AOT files and wasmc's, which are optimized for size.
+- `--size-level=3`: despite the name, WAMR uses it only to choose
+  LLVM's code model (small); it is not `-Os`, and wamrc has
+  no option to optimize for size.
+- Bounds checks on linear memory accesses: on, in software (the default
+  on 32-bit targets), as in wasmc.
+
+This document was generated on 2026-11-29 18:48:37 by `scripts/summary.py`.

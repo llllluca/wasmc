@@ -10,6 +10,7 @@
 #include "emit.h"
 #include "ir.h"
 #include "measure.h"
+#include "rvc_stats.h"
 #include "wasm_decode.h"
 #include "wasmc/error.h"
 #include <limits.h>
@@ -377,11 +378,20 @@ static wasmc_err_t compile_module(wc_run *run)
     wdec_func_t func;
     uint32_t out_size = 0;
     aotw_t writer;
+#ifdef IR_ENABLE_DUMP
+    rvc_stats rvc_counts = { 0 }; /* --rvc-stats */
+#endif
     run->writer = &writer;
-    wasmc_err_t err = aotw_begin(&writer, run->module, &run->mem, data);
+    wasmc_err_t err = aotw_begin(&writer, run->module, &run->mem, data,
+                                 !(run->flags & WASMC_OPT_NO_RVC));
     if (err) {
         goto error;
     }
+#ifdef IR_ENABLE_DUMP
+    if (run->flags & WASMC_OPT_RVC_STATS) {
+        writer.stats = &rvc_counts;
+    }
+#endif
 
     WDEC_FOR_EACH_FUNC(func_it, func, run->module) {
         err = compile_function(run, funcidx, &func, funcidx == nfunc - 1);
@@ -400,6 +410,11 @@ static wasmc_err_t compile_module(wc_run *run)
     if (err) {
         goto error;
     }
+#ifdef IR_ENABLE_DUMP
+    if (writer.stats) {
+        rvc_stats_print(writer.stats);
+    }
+#endif
     run->writer = NULL;
     if (mod) {
         work_free(run, data, mod);

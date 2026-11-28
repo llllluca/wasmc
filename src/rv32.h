@@ -5,10 +5,11 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /*
- * rv32.h - RV32IM instruction encoder (no compressed instructions).
+ * rv32.h - RV32IM instruction encoder.
  *
  * Every function returns the 32-bit encoding of one instruction; the
- * caller appends it with aotw_emit32(). Immediates are taken as signed
+ * caller appends it with aotw_emit(), which writes its compressed form when
+ * it has one (rvc.h), or with aotw_emit32(). Immediates are taken as signed
  * values and truncated to their field; callers check the ranges
  * (rv_fits12() etc.).
  *
@@ -201,7 +202,8 @@ static inline uint32_t rv_low_bits(unsigned width)
     return (1U << width) - 1U;
 }
 
-/* offset of a branch or jump over the next `ninsns` instructions */
+/* offset of a branch or jump over the next `ninsns` instructions, all of
+ * them 32-bit: with RVC only jal and branches are sure to be */
 static inline int32_t rv_skip(unsigned ninsns)
 {
     return (int32_t)((ninsns + 1U) * RV_INSN_BYTES);
@@ -224,6 +226,10 @@ static inline int32_t rv_lo12(uint32_t val)
 static inline uint32_t rv_imm_scatter(rv_imm_layout layout, uint32_t imm)
 {
     uint32_t insn = 0;
+    /* layouts have at most 8 pieces; the encoders run for every instruction
+     * emitted (twice: sizing pass, real pass), and -O2 does not unroll this
+     * on its own */
+#pragma GCC unroll 8
     for (unsigned i = 0; i < layout.count; i++) {
         const rv_imm_piece *piece = &layout.pieces[i];
         insn |= ((imm >> piece->from) & rv_low_bits(piece->width)) << piece->to;
@@ -235,6 +241,10 @@ static inline uint32_t rv_imm_scatter(rv_imm_layout layout, uint32_t imm)
 static inline uint32_t rv_imm_gather(rv_imm_layout layout, uint32_t insn)
 {
     uint32_t imm = 0;
+    /* layouts have at most 8 pieces; the encoders run for every instruction
+     * emitted (twice: sizing pass, real pass), and -O2 does not unroll this
+     * on its own */
+#pragma GCC unroll 8
     for (unsigned i = 0; i < layout.count; i++) {
         const rv_imm_piece *piece = &layout.pieces[i];
         imm |= ((insn >> piece->to) & rv_low_bits(piece->width)) << piece->from;

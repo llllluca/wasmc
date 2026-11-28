@@ -37,14 +37,14 @@ enum {
     AOT_SEC_CUSTOM = 100,
 };
 
-/* target info for RV32, soft-float ILP32, no compressed instructions */
+/* target info for RV32, soft-float ILP32; EF_RISCV_RVC is added when the
+ * code has compressed instructions */
 #define AOT_BIN_TYPE_ELF32L 0u
 #define AOT_E_TYPE_REL 1u
 #define AOT_E_MACHINE_RISCV 243u
 #define AOT_E_VERSION 1u
-#define AOT_E_FLAGS_RV32_SOFT \
-    0u /* EF_RISCV_FLOAT_ABI_SOFT, no EF_RISCV_RVC                             \
-        */
+#define AOT_E_FLAGS_RV32_SOFT 0u /* EF_RISCV_FLOAT_ABI_SOFT */
+#define AOT_EF_RISCV_RVC 0x1u /* EF_RISCV_RVC */
 #define AOT_TARGET_ARCH "riscv32"
 
 /* init expression types */
@@ -98,6 +98,9 @@ enum {
 #define WAMR_INST_MEM_CUR_PAGE_COUNT (WAMR_INST_GLOBAL_TABLE_DATA + 16)
 #define WAMR_INST_MEM_DATA (WAMR_INST_GLOBAL_TABLE_DATA + 32)
 #define WAMR_INST_MEM_BOUND_CHECK_1BYTE (WAMR_INST_GLOBAL_TABLE_DATA + 80)
+/* size - 4 (wasm_runtime_set_mem_bound_check_bytes()): the MemBound fields
+ * are 8 bytes apart (1, 2, 4, 8, 16 bytes) */
+#define WAMR_INST_MEM_BOUND_CHECK_4BYTES (WAMR_INST_GLOBAL_TABLE_DATA + 96)
 
 /* AOTTableInstance */
 #define WAMR_TABLE_CUR_SIZE 16

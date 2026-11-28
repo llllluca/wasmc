@@ -12,7 +12,7 @@
  *
  *   aotw_begin()         header, target info, init data; opens the text section
  *   aotw_func_begin()    once per defined function, in order, then the code
- *   aotw_emit32() ...    of the function (and aotw_reloc() for its relocations)
+ *   aotw_emit() ...      of the function (and aotw_reloc() for its relocations)
  *   aotw_end()           closes the text section; function, export and
  *                        relocation sections
  *
@@ -28,9 +28,11 @@
 #ifndef AOTW_H_INCLUDED
 #define AOTW_H_INCLUDED
 
+#include "rvc_stats.h"
 #include "wamr_abi.h"
 #include "wasm_decode.h"
 #include "wasmc/wasmc.h"
+#include <stdbool.h>
 #include <stdint.h>
 
 /**
@@ -46,6 +48,11 @@
  * @err: the first error, sticky: every call is a no-op after it.
  * @dry: 1 in a sizing pass (aotw_dry_begin()): code is counted, not written.
  * @dry_start: @pos at aotw_dry_begin(), restored by aotw_dry_end().
+ * @rvc: 1: aotw_emit() writes the compressed form (RV32C) of the
+ *     instructions that have one, and the target info says so.
+ * @stats: --rvc-stats: counters of the compression misses, NULL if not
+ *     wanted (only in builds with -DIR_ENABLE_DUMP). Set by the caller after
+ *     aotw_begin().
  * @text_size_pos: offset of the text section's size field.
  * @code_start: file offset of code[0], the base of every code offset.
  * @func_off: per defined function, its fix-up chain until aotw_func_begin()
@@ -89,6 +96,8 @@ typedef struct {
     wasmc_err_t err;
     uint8_t dry;
     uint32_t dry_start;
+    uint8_t rvc;
+    rvc_stats *stats;
 
     uint32_t text_size_pos;
     uint32_t code_start;
@@ -137,6 +146,7 @@ uint32_t aotw_module_data_size(const wdec_module_t *mod);
  *     it as needed.
  * @module_data: aotw_module_data_size() bytes, 4-byte aligned, valid until
  *     aotw_end(); NULL if that size is 0 (no functions, globals or types).
+ * @rvc: compress the code (RV32C): see aotw_emit().
  *
  * Writes the file header, the target info and the init data, sets the
  * module facts of @writer, and opens the text section.
@@ -148,7 +158,7 @@ uint32_t aotw_module_data_size(const wdec_module_t *mod);
  * Return: %WASMC_OK, or the error, also left in &aotw_t.err.
  */
 wasmc_err_t aotw_begin(aotw_t *writer, const wdec_module_t *mod,
-                       const wasmc_allocator *mem, void *module_data);
+                       const wasmc_allocator *mem, void *module_data, bool rvc);
 
 /**
  * aotw_reserve() - Make room for @n more bytes of output, if memory allows.
@@ -168,9 +178,10 @@ void aotw_reserve(aotw_t *writer, uint32_t n);
  * aotw_func_begin() - Start the code of the next defined function.
  * @writer: the writer.
  *
- * Aligns the code to 4 bytes and binds the function's chain to it, which
- * patches the calls to it emitted so far (aotw_call()). One call per
- * defined function, in order: one more sets %WASMC_ERR_INVALID_ARG.
+ * Aligns the code to 4 bytes (padding with c.nop) and binds the
+ * function's chain to it, which patches the calls to it emitted so far
+ * (aotw_call()). One call per defined function, in order: one more sets
+ * %WASMC_ERR_INVALID_ARG.
  */
 void aotw_func_begin(aotw_t *writer);
 
@@ -227,12 +238,44 @@ void aotw_jump(aotw_t *writer, uint32_t *chain, unsigned dst);
 void aotw_branch(aotw_t *writer, uint32_t *chain, uint32_t insn);
 
 /**
+ * aotw_jump_c() - aotw_jump(), compressed when it may be.
+ * @writer: the writer.
+ * @chain: the target's chain.
+ * @dst: the link register: x0 (c.j) or ra (c.jal); others are not
+ *     compressed.
+ * @fwd_short: the caller proved that the target, not bound yet, will be
+ *     within the reach of c.j (+-2 KiB) of this site.
+ *
+ * With &aotw_t.rvc, writes c.j / c.jal if the target is bound and within
+ * reach, or if it is not bound yet, @fwd_short, and the previous site of
+ * @chain is within reach (a compressed placeholder keeps the link in its
+ * immediate); else as aotw_jump(). Never in a sizing pass, which counts 4
+ * bytes: an upper bound. The caller must not rely on the site's size (no
+ * jump table, no offset counted over it).
+ */
+void aotw_jump_c(aotw_t *writer, uint32_t *chain, unsigned dst, bool fwd_short);
+
+/**
+ * aotw_branch_c() - aotw_branch(), compressed when it may be.
+ * @writer: the writer.
+ * @chain: the target's chain.
+ * @insn: the branch; only beq/bne rs1, x0 with rs1 in x8..x15 are
+ *     compressed (c.beqz/c.bnez, +-256 bytes).
+ * @fwd_short: the caller proved that the target, not bound yet, will be
+ *     within +-256 bytes of this site.
+ *
+ * As aotw_jump_c(), for branches.
+ */
+void aotw_branch_c(aotw_t *writer, uint32_t *chain, uint32_t insn,
+                   bool fwd_short);
+
+/**
  * aotw_bind() - Bind a target to the current code position.
  * @writer: the writer.
  * @chain: the target's chain; it becomes the code offset of the target.
  *
- * Patches every site of @chain; one out of its range sets
- * %WASMC_ERR_CODE_TOO_LARGE.
+ * Patches every site of @chain, 32-bit or compressed (aotw_jump_c(),
+ * aotw_branch_c()); one out of its range sets %WASMC_ERR_CODE_TOO_LARGE.
  */
 void aotw_bind(aotw_t *writer, uint32_t *chain);
 
@@ -287,11 +330,26 @@ uint32_t aotw_read32(const aotw_t *writer, uint32_t code_off);
 void aotw_patch32(const aotw_t *writer, uint32_t code_off, uint32_t insn);
 
 /**
- * aotw_emit32() - Append one 32-bit instruction.
+ * aotw_emit32() - Append one instruction in its 32-bit form.
  * @writer: the writer.
  * @insn: the instruction.
+ *
+ * For the instructions whose size or encoding something relies on: sites
+ * patched later, an offset counted over them, the jalr of an auipc + jalr
+ * pair relocated by WAMR, entries of a jump table.
  */
 void aotw_emit32(aotw_t *writer, uint32_t insn);
+
+/**
+ * aotw_emit() - Append one instruction, compressed if possible.
+ * @writer: the writer.
+ * @insn: the instruction, 32-bit encoding.
+ *
+ * With &aotw_t.rvc, writes the 16-bit form of @insn if it has one
+ * (rvc_compress()), else as aotw_emit32(). The code offsets are then
+ * multiples of 2 only. Branches, jal and auipc are always 32-bit.
+ */
+void aotw_emit(aotw_t *writer, uint32_t insn);
 
 /**
  * aotw_code_pos() - The code offset of the next instruction.
