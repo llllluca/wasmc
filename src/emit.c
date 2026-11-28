@@ -1224,7 +1224,7 @@ static int set_flag(em_t *ctx, ir_ref ref, uint8_t flag, int set)
 /* find_narrow(): every i64 phi starts narrow; returns 1 if there is one */
 static int narrow_seed_phis(em_t *ctx)
 {
-    ir_func *func = ctx->f;
+    const ir_func *func = ctx->f;
     int any = 0;
     for (unsigned k = 0; k < func->nlayout; k++) {
         FOR_EACH_PHI(func, func->layout[k], phi)
@@ -1295,7 +1295,7 @@ static int narrow_block(em_t *ctx, ir_blk blk, int *any)
  */
 static void find_narrow(em_t *ctx)
 {
-    ir_func *func = ctx->f;
+    const ir_func *func = ctx->f;
     int any = narrow_seed_phis(ctx);
     for (unsigned pass = 0; pass < NARROW_MAX_PASSES; pass++) {
         int changed = 0;

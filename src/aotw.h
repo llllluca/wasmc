@@ -8,7 +8,7 @@
  * aotw.h - WAMR AOT file writer (format version 5, aotfmt/aotfmt.tex).
  *
  * The file is written in one pass into an output buffer that grows through
- * the caller's allocator (wasmc_allocator.out_grow):
+ * the caller's allocator (wasmc_allocator.out):
  *
  *   aotw_begin()         header, target info, init data; opens the text section
  *   aotw_func_begin()    once per defined function, in order, then the code
@@ -36,7 +36,7 @@
 /**
  * struct aotw_t - State of the AOT file writer.
  * @m: the module, validated.
- * @mem: the allocator; its out_grow() grows @buf.
+ * @mem: the allocator; its out() grows @buf.
  * @buf: the output buffer, NULL until the first byte is written.
  * @cap: bytes of @buf.
  * @pos: next free byte for the sections (in a sizing pass, it counts the
@@ -133,7 +133,7 @@ uint32_t aotw_module_data_size(const wdec_module_t *mod);
  * aotw_begin() - Start the AOT file.
  * @writer: the writer, initialized here.
  * @mod: the module, validated.
- * @mem: the allocator: its out_grow() allocates the output buffer and grows
+ * @mem: the allocator: its out() allocates the output buffer and grows
  *     it as needed.
  * @module_data: aotw_module_data_size() bytes, 4-byte aligned, valid until
  *     aotw_end(); NULL if that size is 0 (no functions, globals or types).
@@ -156,7 +156,7 @@ wasmc_err_t aotw_begin(aotw_t *writer, const wdec_module_t *mod,
  * @n: the bytes expected.
  *
  * A hint: grows the output buffer now (by the usual step, or to fit @n)
- * instead of while the next function's code is written. If out_grow()
+ * instead of while the next function's code is written. If out()
  * fails nothing changes and the buffer grows on demand as before. Called
  * before a function's IR is built, so that a move of the buffer (a heap's
  * realloc copies it: old and new copies live at once) happens while little
@@ -326,7 +326,7 @@ void aotw_reloc(aotw_t *writer, uint32_t code_off, uint32_t type,
  *
  * Closes the text section and writes the function, export and relocation
  * sections. Then shrinks the output buffer to the file (&aotw_t.cap ==
- * *@out_size), if out_grow() can.
+ * *@out_size), if out() can.
  *
  * Return: %WASMC_OK; %WASMC_ERR_INVALID_ARG if not every defined function
  * was begun; %WASMC_ERR_OUT_OF_MEMORY if the buffer could not grow; or the
@@ -338,7 +338,7 @@ wasmc_err_t aotw_end(aotw_t *writer, uint32_t *out_size);
  * aotw_abort() - Give the output buffer back, after an error.
  * @writer: the writer, after aotw_begin(), also if it failed.
  *
- * Frees the output buffer (out_grow() to 0 bytes), if one was allocated.
+ * Frees the output buffer (out() to 0 bytes), if one was allocated.
  * The writer must not be used again.
  */
 void aotw_abort(aotw_t *writer);

@@ -25,6 +25,7 @@
 #include "esp_timer.h"
 #include "wasm_export.h"
 #include "wasmc/error.h"
+#include "wasmc/static_alloc.h"
 #include "wasmc/wasmc.h"
 
 #include "wasm_modules.h"
@@ -107,9 +108,8 @@ static bool load(const char *name, const uint8_t *wasm, uint32_t len,
 {
     char err[128];
     wasmc_allocator mem;
-    wasmc_static_arena arena;
     wasmc_result res;
-    wasmc_static_allocator(&mem, &arena, wasmc_ram, sizeof wasmc_ram);
+    wasmc_static_allocator(&mem, wasmc_ram, sizeof wasmc_ram);
 
     int64_t start = esp_timer_get_time();
     wasmc_err_t e = wasmc_compile(wasm, len, &mem, NULL, &res);
@@ -121,7 +121,7 @@ static bool load(const char *name, const uint8_t *wasm, uint32_t len,
     printf("\n%s: %" PRIu32 " bytes of WASM -> %" PRIu32
            " bytes of AOT in %" PRId64 " us (wasmc memory: %" PRIu32
            " bytes)\n",
-           name, len, res.out_size, us, arena.work_peak + res.out_size);
+           name, len, res.out_size, us, res.work_peak + res.out_size);
 
     in->module = wasm_runtime_load(res.out, res.out_size, err, sizeof err);
     if (!in->module) {

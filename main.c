@@ -10,10 +10,12 @@
  * Reads the module, compiles it with wasmc_compile() and writes the AOT
  * file. It also shows the two ways to give the library memory (see
  * compile()): from the heap, an allocator over malloc(), free() and
- * realloc(); or, with --work-size, one buffer of a fixed size, as on a
- * device (wasmc_static_allocator()).
+ * realloc() (wasmc_heap_allocator()); or, with --work-size, one buffer of
+ * a fixed size, as on a device (wasmc_static_allocator()).
  */
 #include "wasmc/error.h"
+#include "wasmc/heap_alloc.h"
+#include "wasmc/static_alloc.h"
 #include "wasmc/wasmc.h"
 #include <ctype.h>
 #include <errno.h>
@@ -282,75 +284,6 @@ static void print_stats(const wasmc_result *res)
     printf("  AOT file      %10u\n", res->out_size);
 }
 
-/* The heap allocator: malloc() aligns to 8 at least. */
-static void *heap_work_alloc(void *ctx, uint32_t size)
-{
-    (void)ctx;
-    return malloc(size);
-}
-
-/* NOLINTNEXTLINE(bugprone-easily-swappable-parameters) */
-static void heap_work_free(void *ctx, void *ptr, uint32_t size)
-{
-    (void)ctx;
-    (void)size;
-    free(ptr);
-}
-
-/* NOLINTNEXTLINE(bugprone-easily-swappable-parameters) */
-static void *heap_work_grow(void *ctx, void *ptr, uint32_t old_size,
-                            uint32_t new_size)
-{
-    (void)ctx;
-    (void)old_size;
-    return realloc(ptr, new_size);
-}
-
-/* NOLINTNEXTLINE(bugprone-easily-swappable-parameters) */
-static void *heap_work_shrink(void *ctx, void *ptr, uint32_t old_size,
-                              uint32_t new_size)
-{
-    (void)ctx;
-    (void)old_size;
-    return realloc(ptr, new_size);
-}
-
-/* the heap cannot grow a block in place */
-/* NOLINTNEXTLINE(bugprone-easily-swappable-parameters) */
-static int heap_aux_grow(void *ctx, void *ptr, uint32_t old_size,
-                         uint32_t new_size)
-{
-    (void)ctx;
-    (void)ptr;
-    (void)old_size;
-    (void)new_size;
-    return 0;
-}
-
-/* NOLINTNEXTLINE(bugprone-easily-swappable-parameters) */
-static void *heap_out_grow(void *ctx, void *ptr, uint32_t old_size,
-                           uint32_t new_size)
-{
-    (void)ctx;
-    (void)old_size;
-    if (!new_size) {
-        free(ptr);
-        return NULL;
-    }
-    return realloc(ptr, new_size);
-}
-
-static const wasmc_allocator heap = {
-    .work_alloc = heap_work_alloc,
-    .work_free = heap_work_free,
-    .work_grow = heap_work_grow,
-    .aux_alloc = heap_work_alloc,
-    .aux_free = heap_work_free,
-    .aux_grow = heap_aux_grow,
-    .out_grow = heap_out_grow,
-    .work_shrink = heap_work_shrink,
-};
-
 /**
  * free_aot() - Give the AOT file of a call back to its allocator.
  * @mem: the allocator.
@@ -359,7 +292,7 @@ static const wasmc_allocator heap = {
 static void free_aot(const wasmc_allocator *mem, const wasmc_result *res)
 {
     if (res->out) {
-        mem->out_grow(mem->ctx, res->out, res->out_cap, 0);
+        mem->out(mem->ctx, res->out, res->out_cap, 0);
     }
 }
 
@@ -403,8 +336,8 @@ static wasmc_err_t print_table(const cli_args *args, const uint8_t *wasm,
  */
 static bool compile(const cli_args *args, const uint8_t *wasm, uint32_t len)
 {
-    wasmc_allocator mem = heap;
-    wasmc_static_arena arena;
+    wasmc_allocator mem;
+    wasmc_heap_allocator(&mem);
     uint8_t *ram = NULL;
     if (args->work_size) {
         ram = args->work_size <= UINT32_MAX ? malloc(args->work_size) : NULL;
@@ -412,7 +345,7 @@ static bool compile(const cli_args *args, const uint8_t *wasm, uint32_t len)
             fprintf(stderr, "Error: out of memory\n");
             return false;
         }
-        wasmc_static_allocator(&mem, &arena, ram, (uint32_t)args->work_size);
+        wasmc_static_allocator(&mem, ram, (uint32_t)args->work_size);
     }
     const bool table_apart = args->opt.stats && args->opt.dump_ir;
     wasmc_options opt = args->opt;

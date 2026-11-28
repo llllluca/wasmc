@@ -40,14 +40,14 @@ static uint32_t staged_relocs(const aotw_t *writer)
     return (writer->cap & ~3U) - writer->tail;
 }
 
-/* Resizes the buffer (wasmc_allocator.out_grow) to `size` bytes; the staged
- * relocation records move to its new end. False if out_grow() fails (the
+/* Resizes the buffer (wasmc_allocator.out) to `size` bytes; the staged
+ * relocation records move to its new end. False if out() fails (the
  * buffer is then as it was). */
 static bool resize(aotw_t *writer, uint32_t size)
 {
     const uint32_t relocs = staged_relocs(writer);
     const wasmc_allocator *mem = writer->mem;
-    uint8_t *buf = mem->out_grow(mem->ctx, writer->buf, writer->cap, size);
+    uint8_t *buf = mem->out(mem->ctx, writer->buf, writer->cap, size);
     if (!buf) {
         return false;
     }
@@ -1430,7 +1430,7 @@ wasmc_err_t aotw_end(aotw_t *writer, uint32_t *out_size)
         /* the staged records are copied: give back the rest */
         const wasmc_allocator *mem = writer->mem;
         uint8_t *buf =
-            mem->out_grow(mem->ctx, writer->buf, writer->cap, writer->pos);
+            mem->out(mem->ctx, writer->buf, writer->cap, writer->pos);
         if (buf) {
             writer->buf = buf;
             writer->cap = writer->pos;
@@ -1443,7 +1443,7 @@ void aotw_abort(aotw_t *writer)
 {
     if (writer->buf) {
         const wasmc_allocator *mem = writer->mem;
-        mem->out_grow(mem->ctx, writer->buf, writer->cap, 0);
+        mem->out(mem->ctx, writer->buf, writer->cap, 0);
         writer->buf = NULL;
         writer->cap = 0;
     }

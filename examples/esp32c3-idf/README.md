@@ -70,11 +70,12 @@ The modules are already in `main/wasm_modules.h`. To change them, edit
    `pthread_self()`. Give the thread a stack of about 12 KB.
 5. **Compile and load:**
    ```c
+   #include "wasmc/static_alloc.h"
+
    static uint8_t ram[8 * 1024];       /* the work memory and the AOT file */
    wasmc_allocator mem;
-   wasmc_static_arena arena;
    wasmc_result res;
-   wasmc_static_allocator(&mem, &arena, ram, sizeof ram);
+   wasmc_static_allocator(&mem, ram, sizeof ram);
    if (wasmc_compile(wasm, wasm_len, &mem, NULL, &res) == WASMC_OK) {
        wasm_module_t m = wasm_runtime_load(res.out, res.out_size, err, sizeof err);
        ...
@@ -82,7 +83,7 @@ The modules are already in `main/wasm_modules.h`. To change them, edit
    ```
    The AOT file stays at the start of `ram` until the next
    `wasmc_compile()` on it: unload the module from WAMR first.
-   `arena.work_peak + res.out_size` is the memory a module needs.
+   `res.work_peak + res.out_size` is the memory a module needs.
 6. **Build the modules for WebAssembly 1.0**, which is all wasmc compiles:
    `clang --target=wasm32 -mcpu=mvp -O2 -nostdlib -fno-builtin -Wl,--no-entry`.
    Export functions with `__attribute__((export_name("f")))`, and import host

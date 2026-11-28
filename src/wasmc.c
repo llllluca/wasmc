@@ -12,7 +12,6 @@
 #include "measure.h"
 #include "wasm_decode.h"
 #include "wasmc/error.h"
-#include "wasmc_alloc.h"
 #include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -58,7 +57,7 @@ typedef struct {
     uint32_t func_peak;
     wdec_stack_depth caps;
     aotw_t *writer;
-    bool presize; /* aotw_reserve() before each function (not static) */
+    bool presize; /* aotw_reserve() before each function (not OUT_IN_PLACE) */
 #ifdef IR_ENABLE_DUMP
     bool stats_head;
 #endif
@@ -89,99 +88,55 @@ static void count_more(wc_run *run, uint32_t size)
     }
 }
 
-static void *count_work_alloc(void *ctx, uint32_t size)
-{
-    wc_run *run = ctx;
-    void *ptr = run->user->work_alloc(run->user->ctx, size);
-    if (ptr) {
-        count_more(run, size);
-    }
-    return ptr;
-}
-
+/* calls `resize` of the caller's allocator, and counts the bytes it took
+ * or gave back */
 /* NOLINTNEXTLINE(bugprone-easily-swappable-parameters) */
-static void count_work_free(void *ctx, void *ptr, uint32_t size)
+static void *count(wc_run *run, wasmc_resize_fn resize, void *ptr,
+                   uint32_t old_size, uint32_t new_size)
 {
-    wc_run *run = ctx;
-    run->user->work_free(run->user->ctx, ptr, size);
-    run->work_live -= size;
-}
-
-/* NOLINTNEXTLINE(bugprone-easily-swappable-parameters) */
-static void *count_work_grow(void *ctx, void *ptr, uint32_t old_size,
-                             uint32_t new_size)
-{
-    wc_run *run = ctx;
-    void *grown = run->user->work_grow(run->user->ctx, ptr, old_size, new_size);
-    if (grown) {
+    void *block = resize(run->user->ctx, ptr, old_size, new_size);
+    if (!new_size) {
+        run->work_live -= old_size;
+    } else if (block && new_size > old_size) {
         count_more(run, new_size - old_size);
-    }
-    return grown;
-}
-
-/* the caller's work_shrink, if it has one */
-/* NOLINTNEXTLINE(bugprone-easily-swappable-parameters) */
-static void *count_work_shrink(void *ctx, void *ptr, uint32_t old_size,
-                               uint32_t new_size)
-{
-    wc_run *run = ctx;
-    if (!run->user->work_shrink) {
-        return NULL;
-    }
-    void *shrunk =
-        run->user->work_shrink(run->user->ctx, ptr, old_size, new_size);
-    if (shrunk) {
+    } else if (block) {
         run->work_live -= old_size - new_size;
     }
-    return shrunk;
-}
-
-static void *count_aux_alloc(void *ctx, uint32_t size)
-{
-    wc_run *run = ctx;
-    void *ptr = run->user->aux_alloc(run->user->ctx, size);
-    if (ptr) {
-        count_more(run, size);
-    }
-    return ptr;
+    return block;
 }
 
 /* NOLINTNEXTLINE(bugprone-easily-swappable-parameters) */
-static int count_aux_grow(void *ctx, void *ptr, uint32_t old_size,
-                          uint32_t new_size)
+static void *count_work(void *ctx, void *ptr, uint32_t old_size,
+                        uint32_t new_size)
 {
     wc_run *run = ctx;
-    int grown = run->user->aux_grow(run->user->ctx, ptr, old_size, new_size);
-    if (grown) {
-        count_more(run, new_size - old_size);
-    }
-    return grown;
+    return count(run, run->user->work, ptr, old_size, new_size);
 }
 
 /* NOLINTNEXTLINE(bugprone-easily-swappable-parameters) */
-static void count_aux_free(void *ctx, void *ptr, uint32_t size)
+static void *count_aux(void *ctx, void *ptr, uint32_t old_size,
+                       uint32_t new_size)
 {
     wc_run *run = ctx;
-    run->user->aux_free(run->user->ctx, ptr, size);
-    run->work_live -= size;
+    return count(run, run->user->aux, ptr, old_size, new_size);
 }
 
 /* NOLINTNEXTLINE(bugprone-easily-swappable-parameters) */
-static void *pass_out_grow(void *ctx, void *ptr, uint32_t old_size,
-                           uint32_t new_size)
+static void *pass_out(void *ctx, void *ptr, uint32_t old_size,
+                      uint32_t new_size)
 {
     const wc_run *run = ctx;
-    return run->user->out_grow(run->user->ctx, ptr, old_size, new_size);
+    return run->user->out(run->user->ctx, ptr, old_size, new_size);
 }
 
 static void *work_alloc(wc_run *run, uint32_t size)
 {
-    return run->mem.work_alloc(run->mem.ctx, size);
+    return run->mem.work(run->mem.ctx, NULL, 0, size);
 }
 
 static void work_free(wc_run *run, void *ptr, uint32_t size)
 {
-    run->mem.work_free(run->mem.ctx, ptr, size);
+    run->mem.work(run->mem.ctx, ptr, size, 0);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -345,9 +300,10 @@ static wasmc_err_t compile_function(wc_run *run, uint32_t funcidx,
      * large bodies: a small function's work memory is small, so a move
      * during it costs little, and reserving ahead for every function made
      * the peak higher for 36 of 176 modules (switch2 +6.8 KB) and lower
-     * for none but the large ones. Not for wasmc_static_allocator(), whose
-     * output grows in place: an estimate too large would take room from
-     * the work blocks. */
+     * for none but the large ones. Not for an allocator with
+     * WASMC_ALLOC_OUT_IN_PLACE (wasmc_static_allocator()): its output
+     * never moves, and an estimate too large would take room from the
+     * work blocks. */
     const uint64_t body = (uint64_t)(func->body_end - func->body);
     if (run->presize && body >= PRESIZE_MIN_BODY) {
         aotw_reserve(run->writer, (uint32_t)(body * PRESIZE_NUM / PRESIZE_DEN));
@@ -408,7 +364,7 @@ error:
 static wasmc_err_t compile_module(wc_run *run)
 {
     /* the writer's bookkeeping, not part of the file: offsets and indices.
-     * It lives from aotw_begin() to aotw_end(), across out_grow() calls, so
+     * It lives from aotw_begin() to aotw_end(), across out() calls, so
      * it cannot be an aux block: a work block, the oldest, it never grows */
     const uint32_t mod = aotw_module_data_size(run->module);
     void *data = mod ? work_alloc(run, mod) : NULL;
@@ -482,9 +438,7 @@ wasmc_err_t wasmc_compile(const uint8_t *wasm, uint32_t wasm_len,
     res->work_peak = 0;
     res->func_index = WASMC_NO_FUNC;
 
-    if (!wasm || !mem || !mem->work_alloc || !mem->work_free ||
-        !mem->work_grow || !mem->aux_alloc || !mem->aux_free ||
-        !mem->aux_grow || !mem->out_grow) {
+    if (!wasm || !mem || !mem->work || !mem->aux || !mem->out) {
         return WASMC_ERR_INVALID_ARG;
     }
     wasmc_err_t err = wdec_decode(&module, wasm, wasm_len);
@@ -496,17 +450,13 @@ wasmc_err_t wasmc_compile(const uint8_t *wasm, uint32_t wasm_len,
         .opt = opt,
         .res = res,
         .user = mem,
-        .presize = !wasmc_alloc_is_static(mem),
+        .presize = !(mem->flags & WASMC_ALLOC_OUT_IN_PLACE),
     };
     run.mem.ctx = &run;
-    run.mem.work_alloc = count_work_alloc;
-    run.mem.work_free = count_work_free;
-    run.mem.work_grow = count_work_grow;
-    run.mem.aux_alloc = count_aux_alloc;
-    run.mem.aux_free = count_aux_free;
-    run.mem.aux_grow = count_aux_grow;
-    run.mem.out_grow = pass_out_grow;
-    run.mem.work_shrink = count_work_shrink;
+    run.mem.work = count_work;
+    run.mem.aux = count_aux;
+    run.mem.out = pass_out;
+    run.mem.flags = mem->flags;
 
     err = validate_module(&run);
     if (err) {

@@ -32,6 +32,7 @@
 #include "esp_timer.h"
 #include "wasm_export.h"
 #include "wasmc/error.h"
+#include "wasmc/static_alloc.h"
 #include "wasmc/wasmc.h"
 
 #include "ed_wasm.h"
@@ -310,7 +311,6 @@ static wasm_module_t compile_and_load(void)
 {
     char err[128];
     wasmc_allocator mem;
-    wasmc_static_arena arena;
     wasmc_result res;
 
     void *ram = heap_caps_malloc(WASMC_RAM, MALLOC_CAP_8BIT);
@@ -318,7 +318,7 @@ static wasm_module_t compile_and_load(void)
         tty_printf("no memory for wasmc\n");
         return NULL;
     }
-    wasmc_static_allocator(&mem, &arena, ram, WASMC_RAM);
+    wasmc_static_allocator(&mem, ram, WASMC_RAM);
 
     int64_t start = esp_timer_get_time();
     wasmc_err_t e = wasmc_compile(ed_wasm, ed_wasm_len, &mem, NULL, &res);
@@ -331,7 +331,7 @@ static wasm_module_t compile_and_load(void)
     tty_printf("wasmc: %u bytes of WASM -> %" PRIu32 " bytes of AOT in %" PRId64
                " ms, memory %" PRIu32 "\n",
                ed_wasm_len, res.out_size, us / 1000,
-               res.out_size + arena.work_peak);
+               res.out_size + res.work_peak);
 
     /* give back the work memory: the AOT file is at the start of the buffer */
     void *aot = heap_caps_realloc(ram, res.out_size, MALLOC_CAP_8BIT);

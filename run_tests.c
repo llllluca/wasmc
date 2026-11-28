@@ -545,12 +545,12 @@ static uint8_t *read_wasm(const char *filename, long line, uint32_t *len)
 /*
  * wasmc's memory, from the heap (malloc() aligns to 8 at least). The live
  * work and aux blocks are kept on two stacks, to check wasmc's contract:
- * every free is of the newest live block of its stack, with its size, only
- * the newest work block grows, the output never grows while an aux block
- * is live, and no block is left after the call. Growing a work block
- * always moves it, so that wasmc's handling of a moved block is tested; an
- * aux block grows in place into AUX_SLACK spare bytes, then fails, so that
- * both outcomes are.
+ * only the newest live block of its stack is resized or freed, with its
+ * size, aux blocks are never shrunk, the output is never resized while an
+ * aux block is live, and no block is left after the call. Resizing a work
+ * block always moves it, so that wasmc's handling of a moved block is
+ * tested; an aux block grows in place into AUX_SLACK spare bytes, then
+ * fails, so that both outcomes are.
  */
 #define MAX_BLOCKS 4096
 #define AUX_SLACK 512u
@@ -595,110 +595,100 @@ static void stack_free(block_stack *stack, void *ptr, uint32_t size)
     free(ptr);
 }
 
-static void *heap_work_alloc(void *ctx, uint32_t size)
+/* `ptr` of `old_size` bytes is the newest live block of `stack`, or NULL
+ * of 0 bytes; `what` names the call if not */
+static void check_newest(const block_stack *stack, const void *ptr,
+                         uint32_t old_size, const char *what)
 {
-    (void)ctx;
-    return stack_alloc(&work_blocks, size);
+    if (!ptr ? old_size != 0 :
+               !stack->count || stack->ptr[stack->count - 1] != ptr ||
+                   stack->size[stack->count - 1] != old_size) {
+        contract_broken(what);
+    }
 }
 
-static void heap_work_free(void *ctx, void *ptr, uint32_t size)
-{
-    (void)ctx;
-    stack_free(&work_blocks, ptr, size);
-}
-
-static void *heap_work_grow(void *ctx, void *ptr, uint32_t old_size,
-                            uint32_t new_size)
+/* moves the block on every resize, as a heap may: stale pointers into it
+ * then fail */
+/* NOLINTNEXTLINE(bugprone-easily-swappable-parameters) */
+static void *heap_work(void *ctx, void *ptr, uint32_t old_size,
+                       uint32_t new_size)
 {
     (void)ctx;
     block_stack *stack = &work_blocks;
-    if (!stack->count || stack->ptr[stack->count - 1] != ptr ||
-        stack->size[stack->count - 1] != old_size || new_size <= old_size) {
-        contract_broken("work_grow() of a block that is not the newest");
+    check_newest(stack, ptr, old_size,
+                 "work() of a block that is not the newest");
+    if (!ptr) {
+        return stack_alloc(stack, new_size);
     }
-    void *grown = malloc(new_size);
-    if (grown) {
-        memcpy(grown, ptr, old_size);
-        free(ptr);
-        stack->ptr[stack->count - 1] = grown;
-        stack->size[stack->count - 1] = new_size;
+    if (!new_size) {
+        stack_free(stack, ptr, old_size);
+        return NULL;
     }
-    return grown;
-}
-
-/* moves the block, as a heap may: stale pointers into it then fail */
-static void *heap_work_shrink(void *ctx, void *ptr, uint32_t old_size,
-                              uint32_t new_size)
-{
-    (void)ctx;
-    block_stack *stack = &work_blocks;
-    if (!stack->count || stack->ptr[stack->count - 1] != ptr ||
-        stack->size[stack->count - 1] != old_size || !new_size ||
-        new_size >= old_size) {
-        contract_broken("work_shrink() of a block that is not the newest");
+    if (new_size == old_size) {
+        contract_broken("work() resize to the same size");
     }
-    void *shrunk = malloc(new_size);
-    if (shrunk) {
-        memcpy(shrunk, ptr, new_size);
+    void *moved = malloc(new_size);
+    if (moved) {
+        memcpy(moved, ptr, new_size < old_size ? new_size : old_size);
         memset(ptr, 0xA5, old_size); /* poison the old copy */
         free(ptr);
-        stack->ptr[stack->count - 1] = shrunk;
+        stack->ptr[stack->count - 1] = moved;
         stack->size[stack->count - 1] = new_size;
     }
-    return shrunk;
+    return moved;
 }
 
 /* the size each live aux block was allocated with */
 static uint32_t aux_first_size[MAX_BLOCKS];
 
-static void *heap_aux_alloc(void *ctx, uint32_t size)
+/* NOLINTNEXTLINE(bugprone-easily-swappable-parameters) */
+static void *heap_aux(void *ctx, void *ptr, uint32_t old_size,
+                      uint32_t new_size)
 {
     (void)ctx;
-    void *ptr = stack_alloc(&aux_blocks, size);
+    block_stack *stack = &aux_blocks;
+    check_newest(stack, ptr, old_size,
+                 "aux() of a block that is not the newest");
+    if (!new_size) {
+        stack_free(stack, ptr, old_size);
+        return NULL;
+    }
+    if (ptr) { /* grow in place, into the spare bytes */
+        const unsigned top = stack->count - 1;
+        if (new_size <= old_size) {
+            contract_broken("aux() shrink");
+        }
+        if (new_size > aux_first_size[top] + AUX_SLACK) {
+            return NULL;
+        }
+        stack->size[top] = new_size;
+        return ptr;
+    }
+    ptr = stack_alloc(stack, new_size);
     if (ptr) { /* the spare bytes it may grow into */
-        aux_first_size[aux_blocks.count - 1] = size;
-        void *spare = realloc(ptr, (size_t)size + AUX_SLACK);
+        aux_first_size[stack->count - 1] = new_size;
+        void *spare = realloc(ptr, (size_t)new_size + AUX_SLACK);
         if (!spare) {
-            aux_blocks.count--;
+            stack->count--;
             free(ptr);
             return NULL;
         }
-        aux_blocks.ptr[aux_blocks.count - 1] = spare;
+        stack->ptr[stack->count - 1] = spare;
         ptr = spare;
     }
     return ptr;
 }
 
-static int heap_aux_grow(void *ctx, void *ptr, uint32_t old_size,
-                         uint32_t new_size)
+/* NOLINTNEXTLINE(bugprone-easily-swappable-parameters) */
+static void *heap_out(void *ctx, void *ptr, uint32_t old_size,
+                      uint32_t new_size)
 {
     (void)ctx;
-    block_stack *stack = &aux_blocks;
-    const unsigned top = stack->count - 1;
-    if (!stack->count || stack->ptr[top] != ptr ||
-        stack->size[top] != old_size || new_size <= old_size) {
-        contract_broken("aux_grow() of a block that is not the newest");
-    }
-    if (new_size > aux_first_size[top] + AUX_SLACK) {
-        return 0;
-    }
-    stack->size[top] = new_size;
-    return 1;
-}
-
-static void heap_aux_free(void *ctx, void *ptr, uint32_t size)
-{
-    (void)ctx;
-    stack_free(&aux_blocks, ptr, size);
-}
-
-static void *heap_out_grow(void *ctx, void *ptr, uint32_t old_size,
-                           uint32_t new_size)
-{
-    (void)ctx;
-    (void)old_size;
     if (aux_blocks.count) {
         contract_broken("output resized while an aux block is live");
+    }
+    if (!ptr && old_size) {
+        contract_broken("out() of NULL with a size");
     }
     if (!new_size) {
         free(ptr);
@@ -715,14 +705,9 @@ static uint8_t *compile(const uint8_t *wasm, uint32_t len, uint32_t *aot_len,
                         char *err, size_t err_len)
 {
     static const wasmc_allocator heap = {
-        .work_alloc = heap_work_alloc,
-        .work_free = heap_work_free,
-        .work_grow = heap_work_grow,
-        .aux_alloc = heap_aux_alloc,
-        .aux_free = heap_aux_free,
-        .aux_grow = heap_aux_grow,
-        .out_grow = heap_out_grow,
-        .work_shrink = heap_work_shrink,
+        .work = heap_work,
+        .aux = heap_aux,
+        .out = heap_out,
     };
     wasmc_result res;
     wasmc_err_t e = wasmc_compile(wasm, len, &heap, NULL, &res);

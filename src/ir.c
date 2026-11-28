@@ -53,7 +53,7 @@ const uint8_t ir_op_info[IR_OP__COUNT] = { IR_OPCODES(IR_X_INFO) };
  * @prev_cap: its capacity.
  * @prev_used: the bytes used in it when this chunk was allocated.
  * @size: bytes of this chunk, header included, as allocated.
- * @aux: it is an aux block (wasmc_allocator.aux_alloc), not a work block.
+ * @aux: it is an aux block (wasmc_allocator.aux), not a work block.
  * @exact: it was made for ir_scratch_reserve(), of the exact size.
  */
 struct ir_chunk {
@@ -113,9 +113,9 @@ static bool grow_phis(ir_func *func, unsigned n)
     if (slots > SLOTS_MAX) {
         slots = SLOTS_MAX;
     }
-    ir_insn *insn = func->mem->work_grow(
-        func->mem->ctx, func->insn, (uint32_t)(func->max_slots * SLOT_SIZE),
-        (uint32_t)(slots * SLOT_SIZE));
+    ir_insn *insn = func->mem->work(func->mem->ctx, func->insn,
+                                    (uint32_t)(func->max_slots * SLOT_SIZE),
+                                    (uint32_t)(slots * SLOT_SIZE));
     if (!insn) {
         set_err(func, WASMC_ERR_OUT_OF_MEMORY);
         return false;
@@ -211,13 +211,14 @@ wasmc_err_t ir_init(ir_func *func, const ir_limits *lim,
     size += (size_t)lim->max_blocks * sizeof(uint16_t);
     size = align_up(size ? size : 1U, MEM_ALIGN);
     func->mem = alloc;
-    func->arena = alloc->work_alloc(alloc->ctx, (uint32_t)size);
+    func->arena = alloc->work(alloc->ctx, NULL, 0, (uint32_t)size);
     if (!func->arena) {
         func->err = WASMC_ERR_OUT_OF_MEMORY;
         return WASMC_ERR_OUT_OF_MEMORY;
     }
     func->arena_size = (uint32_t)size;
-    func->insn = alloc->work_alloc(alloc->ctx, (uint32_t)(slots * SLOT_SIZE));
+    func->insn =
+        alloc->work(alloc->ctx, NULL, 0, (uint32_t)(slots * SLOT_SIZE));
     if (!func->insn) {
         ir_free(func);
         func->err = WASMC_ERR_OUT_OF_MEMORY;
@@ -246,12 +247,12 @@ void ir_free(ir_func *func)
     }
     ir_scratch_release(func, 0);
     if (func->insn) {
-        mem->work_free(mem->ctx, func->insn,
-                       (uint32_t)(func->max_slots * SLOT_SIZE));
+        mem->work(mem->ctx, func->insn, (uint32_t)(func->max_slots * SLOT_SIZE),
+                  0);
         func->insn = NULL;
     }
     if (func->arena) {
-        mem->work_free(mem->ctx, func->arena, func->arena_size);
+        mem->work(mem->ctx, func->arena, func->arena_size, 0);
         func->arena = NULL;
     }
 }
@@ -275,14 +276,13 @@ static bool push_chunk(ir_func *func, ir_layout layout, bool exact)
     }
     /* while the slot array may grow, it must stay the newest work block */
     const bool aux = !func->finalized;
-    void *(*alloc)(void *, uint32_t) = aux ? func->mem->aux_alloc :
-                                             func->mem->work_alloc;
+    const wasmc_resize_fn alloc = aux ? func->mem->aux : func->mem->work;
     struct ir_chunk *chunk = NULL;
     if (size <= UINT32_MAX) {
-        chunk = alloc(func->mem->ctx, (uint32_t)size);
+        chunk = alloc(func->mem->ctx, NULL, 0, (uint32_t)size);
         if (!chunk && size > want) {
             size = want;
-            chunk = alloc(func->mem->ctx, (uint32_t)size);
+            chunk = alloc(func->mem->ctx, NULL, 0, (uint32_t)size);
         }
     }
     if (!chunk) {
@@ -316,8 +316,7 @@ static bool extend_chunk(ir_func *func, uint64_t end)
         align_up((size_t)(end - func->scratch_cap), MEM_ALIGN);
     const uint64_t size = (uint64_t)chunk->size + added;
     if (size > UINT32_MAX ||
-        !func->mem->aux_grow(func->mem->ctx, chunk, chunk->size,
-                             (uint32_t)size)) {
+        !func->mem->aux(func->mem->ctx, chunk, chunk->size, (uint32_t)size)) {
         return false;
     }
     chunk->size = (uint32_t)size;
@@ -366,11 +365,9 @@ void ir_scratch_release(ir_func *func, uint32_t mark)
         func->scratch = chunk->prev_scratch;
         func->scratch_cap = chunk->prev_cap;
         func->scratch_base -= chunk->prev_used;
-        if (chunk->aux) {
-            func->mem->aux_free(func->mem->ctx, chunk, chunk->size);
-        } else {
-            func->mem->work_free(func->mem->ctx, chunk, chunk->size);
-        }
+        const wasmc_resize_fn resize = chunk->aux ? func->mem->aux :
+                                                    func->mem->work;
+        resize(func->mem->ctx, chunk, chunk->size, 0);
     }
     func->scratch_used = mark - func->scratch_base;
 }
@@ -963,19 +960,18 @@ void ir_resolve_all(ir_func *func)
  * phi region starts at an estimate (measure.c), which the build may not
  * use. After ir_finalize() the array no longer grows, and the code
  * generator allocates its arrays on top of it, so this lowers the peak.
- * The array is still the newest work block. Optional: without
- * work_shrink, or for less than SHRINK_MIN slots, it stays as it is.
+ * The array is still the newest work block. For less than SHRINK_MIN
+ * slots, or if the allocator does not shrink it, it stays as it is.
  */
 static void shrink_slots(ir_func *func)
 {
     enum { SHRINK_MIN = 64 }; /* slots: 512 bytes */
-    if (!func->mem->work_shrink ||
-        (unsigned)func->max_slots - func->phi_top < SHRINK_MIN) {
+    if ((unsigned)func->max_slots - func->phi_top < SHRINK_MIN) {
         return;
     }
-    ir_insn *insn = func->mem->work_shrink(
-        func->mem->ctx, func->insn, (uint32_t)(func->max_slots * SLOT_SIZE),
-        (uint32_t)(func->phi_top * SLOT_SIZE));
+    ir_insn *insn = func->mem->work(func->mem->ctx, func->insn,
+                                    (uint32_t)(func->max_slots * SLOT_SIZE),
+                                    (uint32_t)(func->phi_top * SLOT_SIZE));
     if (insn) {
         func->insn = insn;
         func->max_slots = func->phi_top;

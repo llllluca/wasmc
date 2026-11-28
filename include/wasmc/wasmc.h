@@ -14,20 +14,10 @@
  * The library allocates nothing itself: it asks the caller for memory,
  * through the callbacks of a struct wasmc_allocator, as it goes, and only
  * as much as it needs. The caller decides where the memory comes from: the
- * heap, or one static buffer (wasmc_static_allocator()). Besides it, the
+ * heap, or one static buffer with the optional ready-made allocator of
+ * wasmc/static_alloc.h (wasmc_static_allocator()). Besides it, the
  * library uses about 1.6 KB of C stack (no recursion) and has no global
  * state, so calls with different allocators may run concurrently.
- *
- * On a device, one static buffer is enough:
- *
- *   static uint8_t ram[96 * 1024];
- *   wasmc_allocator mem;
- *   wasmc_static_arena arena;
- *   wasmc_result res;
- *   wasmc_static_allocator(&mem, &arena, ram, sizeof ram);
- *   if (wasmc_compile(wasm, len, &mem, NULL, &res) == WASMC_OK)
- *       the AOT file is [res.out, res.out + res.out_size), at the start of
- *       ram; arena.work_peak + res.out_size is about the RAM it took.
  */
 #ifndef WASMC_H_INCLUDED
 #define WASMC_H_INCLUDED
@@ -62,109 +52,84 @@ typedef struct {
 } wasmc_options;
 
 /**
+ * typedef wasmc_resize_fn - One region of a struct wasmc_allocator.
+ * @ctx: &wasmc_allocator.ctx.
+ * @ptr: the block, or NULL to allocate one.
+ * @old_size: bytes of @ptr, as last allocated or resized; 0 if @ptr is NULL.
+ * @new_size: bytes wanted; 0 to free @ptr.
+ *
+ * One function allocates, resizes and frees, as realloc() does:
+ *
+ *   ptr NULL          allocate @new_size bytes (@new_size > 0)
+ *   new_size 0        free @ptr; the return value is ignored
+ *   otherwise         resize @ptr to @new_size bytes (@new_size != @old_size),
+ *                     keeping its first min(@old_size, @new_size) bytes
+ *
+ * Return: the block, 8-byte aligned; or NULL if the call did not happen,
+ * which leaves the block as it was. On success the block is @new_size bytes
+ * from then on, and is freed with that size.
+ */
+typedef void *(*wasmc_resize_fn)(void *ctx, void *ptr, uint32_t old_size,
+                                 uint32_t new_size);
+
+/**
  * struct wasmc_allocator - The memory a compilation asks its caller for.
  * @ctx: passed back to every callback.
- * @work_alloc: returns a block of @size bytes (@size > 0), 8-byte aligned,
- *     or NULL if there is no memory. The library frees every work block
- *     before it returns, also on failure.
- * @work_free: releases a block from @work_alloc, @size as allocated. The
- *     library frees the work blocks in LIFO order: @ptr is always the most
- *     recently allocated block still live, so a stack allocator suffices.
- * @work_grow: enlarges the most recently allocated work block still live,
- *     @ptr of @old_size bytes, to @new_size bytes (@new_size > @old_size),
- *     keeping its contents, possibly moving it. Returns the block, 8-byte
- *     aligned, or NULL if there is no memory (the block is then left as it
- *     was). From then on the block is @new_size bytes for @work_free.
- * @aux_alloc: like @work_alloc, for a second stack of blocks, independent
- *     of the work blocks (it holds the scratch of the function being
- *     built, while its IR may still grow on top of the work stack).
- * @aux_free: like @work_free, for the blocks of @aux_alloc, also freed in
- *     LIFO order among themselves.
- * @aux_grow: enlarges the most recently allocated aux block still live,
- *     @ptr of @old_size bytes, to @new_size bytes, IN PLACE: returns 1 on
- *     success (the block is then @new_size bytes for @aux_free), 0 if it
- *     cannot (the block is left as it was). An allocator that cannot grow
- *     blocks in place may always return 0.
- * @out_grow: resizes the output block, which holds the AOT file and is
- *     independent of the work blocks: from @ptr NULL and @old_size 0 it
- *     allocates the block, otherwise it resizes the block @ptr of
- *     @old_size bytes to @new_size bytes, keeping its first
- *     min(@old_size, @new_size) bytes, possibly moving it. @new_size 0
- *     frees it, and returns NULL. Otherwise it returns the block, 4-byte
- *     aligned, or NULL if there is no memory (the old block is then left as
- *     it was, and the library frees it). It is never called while an aux
- *     block is live.
- * @work_shrink: optional (NULL: blocks are never shrunk). Shrinks the most
- *     recently allocated work block still live, @ptr of @old_size bytes, to
- *     @new_size bytes (0 < @new_size < @old_size), keeping its first
- *     @new_size bytes, possibly moving it. Returns the block, 8-byte
- *     aligned, or NULL if it does not (the block is then left as it was).
- *     From then on the block is @new_size bytes for @work_free. The library
- *     gives back the unused end of a function's IR this way (its phi
- *     region is sized from an estimate) before the code generator
- *     allocates on top of it.
+ * @work: the work region: resizing may move a block.
+ * @aux: the aux region: a block never moves. Growing returns @ptr or NULL;
+ *     an allocator that cannot grow in place always returns NULL. Aux
+ *     blocks are never shrunk.
+ * @out: the output region, one block that holds the AOT file: resizing may
+ *     move it. It is never resized while an aux block is live.
+ * @flags: a bitmap of %WASMC_ALLOC_* options, 0 for none.
  *
- * The callbacks are never called concurrently by one compilation. Set every
- * field: a structure not zero-initialized must set @work_shrink too.
+ * The library takes all its memory from three regions. Work and aux are
+ * stacks of blocks: only the most recently allocated block still live is
+ * resized or freed. Out is not a stack: it is a single block that grows
+ * and shrinks any number of times.
+ *
+ *   work  the compiler's working memory: the stacks used to validate the
+ *         module, the data of the function being compiled (freed before
+ *         the next one starts), and the tables kept until the whole
+ *         module is written.
+ *   aux   the scratch of the function being built, apart from the work
+ *         stack because the IR keeps growing on top of that meanwhile.
+ *         The compiler holds raw pointers into it, so it cannot move;
+ *         growing it in place only saves memory: on NULL the library
+ *         chains a new block instead.
+ *   out   the AOT file, one block. It grows while the code is written,
+ *         is shrunk to fit at the end, and on success is handed to the
+ *         caller (&wasmc_result.out). The library never resizes it while
+ *         an aux block is live, so an allocator may place the aux blocks
+ *         right after it in memory: by the time it needs to grow, they
+ *         are gone (wasmc_static_allocator(), in
+ *         wasmc/static_alloc.h, does this).
+ *
+ * Every work and aux block is freed before wasmc_compile() returns, also
+ * on failure.
  */
 typedef struct {
     void *ctx;
-    void *(*work_alloc)(void *ctx, uint32_t size);
-    void (*work_free)(void *ctx, void *ptr, uint32_t size);
-    void *(*work_grow)(void *ctx, void *ptr, uint32_t old_size,
-                       uint32_t new_size);
-    void *(*aux_alloc)(void *ctx, uint32_t size);
-    void (*aux_free)(void *ctx, void *ptr, uint32_t size);
-    int (*aux_grow)(void *ctx, void *ptr, uint32_t old_size, uint32_t new_size);
-    void *(*out_grow)(void *ctx, void *ptr, uint32_t old_size,
-                      uint32_t new_size);
-    void *(*work_shrink)(void *ctx, void *ptr, uint32_t old_size,
-                         uint32_t new_size);
+    wasmc_resize_fn work;
+    wasmc_resize_fn aux;
+    wasmc_resize_fn out;
+    uint32_t flags;
 } wasmc_allocator;
 
 /**
- * struct wasmc_static_arena - State of wasmc_static_allocator().
- * @base: start of the memory, 8-byte aligned.
- * @limit: end of the memory, 8-byte aligned.
- * @top: lowest byte of the work blocks, which grow down from @limit.
- * @out_size: bytes of the output block, which grows up from @base.
- * @aux_size: bytes of the aux blocks, which grow up from the end of the
- *     output block.
- * @work_peak: most bytes of work and aux blocks live at once.
+ * define WASMC_ALLOC_OUT_IN_PLACE - &wasmc_allocator.flags: out() grows the
+ * output block in place, and never moves it.
  *
- * Its fields are private to wasmc_static_allocator(), but @work_peak, which
- * may be read.
+ * Without it, before compiling a large function the library grows the
+ * output block by an estimate of the function's code, while little work
+ * memory is live: a resize that moves the block holds two copies of it
+ * for a moment, and that is cheaper then than at the end of the function.
+ * With it, the library grows the output only as the code needs it: there
+ * is no copy to avoid, and an estimate too large would only take memory
+ * that the work blocks may need (the output and the work blocks share one
+ * buffer in wasmc_static_allocator(), which sets it).
  */
-typedef struct {
-    uint8_t *base;
-    uint8_t *limit;
-    uint8_t *top;
-    uint32_t out_size;
-    uint32_t aux_size;
-    uint32_t work_peak;
-} wasmc_static_arena;
-
-/**
- * wasmc_static_allocator() - An allocator over one caller buffer.
- * @mem: set to the allocator.
- * @arena: its state, which must outlive the compilations that use @mem.
- * @buf: the memory, any alignment.
- * @len: its size in bytes.
- *
- * The output block grows up from the start of @buf, in place, and the work
- * blocks are a stack down from its end. The aux blocks are a stack up from
- * the end of the output block (the newest grows in place): the library
- * never grows the output while one is live. A compilation fails with
- * %WASMC_ERR_OUT_OF_MEMORY only if the two ends meet. Growing the newest work
- * block moves its contents down by the bytes added. The AOT file stays at the
- * start of @buf (8-byte aligned) until the next compilation that uses @mem;
- * freeing it is a no-op.
- *
- * It suits a device: no heap, no fragmentation, and the output block is
- * never copied. It allocates nothing itself and keeps no global state.
- */
-void wasmc_static_allocator(wasmc_allocator *mem, wasmc_static_arena *arena,
-                            void *buf, uint32_t len);
+#define WASMC_ALLOC_OUT_IN_PLACE (1U << 0)
 
 /**
  * define WASMC_NO_FUNC - &wasmc_result.func_index when the error is not
@@ -176,8 +141,8 @@ void wasmc_static_allocator(wasmc_allocator *mem, wasmc_static_arena *arena,
  * struct wasmc_result - Outcome of wasmc_compile().
  * @out: the AOT file, the output block of the allocator; NULL on failure.
  * @out_size: bytes of the AOT file; 0 on failure.
- * @out_cap: bytes of the output block, to free it with out_grow(); it is
- *           @out_size, unless out_grow() could not shrink the block.
+ * @out_cap: bytes of the output block, to free it with the allocator's
+ *           out(); it is @out_size, unless out() could not shrink it.
  * @work_peak: the most bytes of work and aux blocks live at once, also on
  *             failure.
  * @func_index: function being compiled when the error occurred, or
@@ -209,8 +174,8 @@ typedef struct {
  * module; the aux blocks the scratch of the function being built. All of
  * them are freed before the call returns. The AOT file grows
  * in the output block, which on success is the caller's (@res->out, to free
- * with @mem->out_grow(@res->out, @res->out_cap, 0) when the allocator needs
- * it), and on failure is already freed.
+ * with @mem->out(@mem->ctx, @res->out, @res->out_cap, 0) when the allocator
+ * needs it), and on failure is already freed.
  *
  * Return: %WASMC_OK, or the first %WASMC_ERR_* encountered:
  * %WASMC_ERR_OUT_OF_MEMORY if an allocation failed; %WASMC_ERR_INVALID_ARG

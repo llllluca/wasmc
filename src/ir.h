@@ -372,9 +372,8 @@ typedef struct ir_limits {
  *
  * The low region has a fixed capacity, phi_base (an exact bound measured
  * before building); the phi region grows as needed: the array is the newest
- * work block of the allocator while the IR is built, so it is enlarged in
- * place (wasmc_allocator.work_grow), which may move it but keeps every
- * slot id. Hold no pointer into it across a call that may create a phi.
+ * work block of the allocator while the IR is built, so it is grown with
+ * wasmc_allocator.work, which may move it but keeps every slot id. Hold no pointer into it across a call that may create a phi.
  * Block bodies only ever contain slots from the low region, so a block body is
  * always contiguous even though phis are created lazily (loop headers).
  * NOTE: slot index order is NOT program order for phis; passes must number
@@ -466,8 +465,8 @@ static inline unsigned ir_const_cache_idx(unsigned type, uint64_t val)
  * lim->phi_slots slots), which stays the newest work block while the IR
  * is built, for the phi region to grow. The scratch starts empty and goes
  * on in chunks (twice the previous chunk, from 1 KiB to 16 KiB, or as large
- * as the allocation): from alloc->aux_alloc() while the IR is built, from
- * alloc->work_alloc() once it is finalized (above the slot array).
+ * as the allocation): from alloc->aux() while the IR is built, from
+ * alloc->work() once it is finalized (above the slot array).
  * Returns WASMC_OK, WASMC_ERR_IR_MEM (limits out of range) or
  * WASMC_ERR_OUT_OF_MEMORY; on failure nothing stays allocated.
  */
@@ -690,8 +689,8 @@ void ir_phi_simplify(ir_func *func);
 void ir_resolve_all(ir_func *func);
 
 /* Close the open block, verify the CFG, simplify phis, resolve forwards,
- * and give back the unused end of the slot array (work_shrink, which may
- * move it: re-read func->insn). Returns func->err (WASMC_OK on success).
+ * and give back the unused end of the slot array (wasmc_allocator.work,
+ * which may move it: re-read func->insn). Returns func->err (WASMC_OK on success).
  * After this the IR is ready for passes.
  */
 wasmc_err_t ir_finalize(ir_func *func);

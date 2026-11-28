@@ -37,6 +37,7 @@
 
 #if MODE_WASMC
 #include "wasmc/error.h"
+#include "wasmc/heap_alloc.h"
 #include "wasmc/wasmc.h"
 #endif
 #include "wasm_export.h"
@@ -88,39 +89,6 @@ static void set_status(record *r, const char *what, const char *detail)
 
 #if MODE_WASMC
 
-static void *h_alloc(void *c, uint32_t n) { (void)c; return malloc(n); }
-static void h_free(void *c, void *p, uint32_t n) { (void)c; (void)n; free(p); }
-static void *h_grow(void *c, void *p, uint32_t o, uint32_t n)
-{
-    (void)c; (void)o;
-    return realloc(p, n);
-}
-static void *h_shrink(void *c, void *p, uint32_t o, uint32_t n)
-{
-    (void)c; (void)o;
-    return realloc(p, n);
-}
-static int h_grow_in_place(void *c, void *p, uint32_t o, uint32_t n)
-{
-    (void)c; (void)p; (void)o; (void)n;
-    return 0;
-}
-static void *h_out_grow(void *c, void *p, uint32_t o, uint32_t n)
-{
-    (void)c; (void)o;
-    if (!n) {
-        free(p);
-        return NULL;
-    }
-    return realloc(p, n);
-}
-
-static const wasmc_allocator heap_alloc = {
-    .work_alloc = h_alloc, .work_free = h_free, .work_grow = h_grow,
-    .aux_alloc = h_alloc, .aux_free = h_free, .aux_grow = h_grow_in_place,
-    .out_grow = h_out_grow, .work_shrink = h_shrink,
-};
-
 /* compile the embedded .wasm; on success *out is the AOT file (malloc) */
 static void compile_measure(record *r, uint8_t **out)
 {
@@ -129,6 +97,8 @@ static void compile_measure(record *r, uint8_t **out)
 
     peak_begin();
     int64_t t = esp_timer_get_time();
+    wasmc_allocator heap_alloc;
+    wasmc_heap_allocator(&heap_alloc);
     wasmc_err_t e = wasmc_compile(module_start, len, &heap_alloc, NULL, &res);
     r->compile_us = esp_timer_get_time() - t;
     r->peak = peak_end(); /* with the output, still held */
