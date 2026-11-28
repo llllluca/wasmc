@@ -156,7 +156,7 @@ static uint8_t *prepare_module(uint8_t *wasm, uint32_t wasm_len, uint32_t *len)
     wasmc_result res;
 
     wasmc_static_allocator(&mem, ram, sizeof ram);
-    wasmc_err_t err = wasmc_compile(wasm, wasm_len, &mem, NULL, &res);
+    wasmc_err_t err = wasmc_compile(wasm, wasm_len, &mem, 0, &res);
     if (err != WASMC_OK) {
         fprintf(stderr, "run: wasmc error %d, function %u\n", (int)err,
                 (unsigned)res.func_index);

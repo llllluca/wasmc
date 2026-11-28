@@ -710,7 +710,7 @@ static uint8_t *compile(const uint8_t *wasm, uint32_t len, uint32_t *aot_len,
         .out = heap_out,
     };
     wasmc_result res;
-    wasmc_err_t e = wasmc_compile(wasm, len, &heap, NULL, &res);
+    wasmc_err_t e = wasmc_compile(wasm, len, &heap, 0, &res);
     if (work_blocks.count || aux_blocks.count) {
         contract_broken("blocks left after the call");
     }

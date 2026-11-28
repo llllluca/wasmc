@@ -14,7 +14,7 @@
  *   wasmc_allocator mem;
  *   wasmc_result res;
  *   wasmc_heap_allocator(&mem);
- *   if (wasmc_compile(wasm, len, &mem, NULL, &res) == WASMC_OK) {
+ *   if (wasmc_compile(wasm, len, &mem, 0, &res) == WASMC_OK) {
  *       use the AOT file [res.out, res.out + res.out_size), then
  *       mem.out(mem.ctx, res.out, res.out_cap, 0);    (or free(res.out))
  *   }

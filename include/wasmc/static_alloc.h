@@ -17,7 +17,7 @@
  *   wasmc_allocator mem;
  *   wasmc_result res;
  *   wasmc_static_allocator(&mem, ram, sizeof ram);
- *   if (wasmc_compile(wasm, len, &mem, NULL, &res) == WASMC_OK)
+ *   if (wasmc_compile(wasm, len, &mem, 0, &res) == WASMC_OK)
  *       the AOT file is [res.out, res.out + res.out_size), at the start of
  *       ram; res.work_peak + res.out_size is about the RAM it took.
  */

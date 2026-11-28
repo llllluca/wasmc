@@ -59,13 +59,13 @@ static void print_usage(FILE *stream)
 
 /**
  * struct cli_args - What the command line asks for.
- * @opt: the compilation options.
+ * @flags: the compilation options, a bitmap of WASMC_OPT_*.
  * @input_path: the WASM module.
  * @output_path: the AOT file to write.
  * @work_size: the size of the one buffer to compile in, 0 for the heap.
  */
 typedef struct {
-    wasmc_options opt;
+    uint32_t flags;
     const char *input_path;
     const char *output_path;
     unsigned long work_size;
@@ -135,19 +135,19 @@ static int parse_args(int argc, char **argv, cli_args *args)
             args->output_path = optarg;
             break;
         case OPT_NO_BOUNDS:
-            args->opt.no_bounds_checks = 1;
+            args->flags |= WASMC_OPT_NO_BOUNDS_CHECKS;
             break;
         case OPT_NO_AUX:
-            args->opt.no_aux_stack_check = 1;
+            args->flags |= WASMC_OPT_NO_AUX_STACK_CHECK;
             break;
         case OPT_LONG_BR:
-            args->opt.long_branches = 1;
+            args->flags |= WASMC_OPT_LONG_BRANCHES;
             break;
         case OPT_DUMP_IR:
-            args->opt.dump_ir = 1;
+            args->flags |= WASMC_OPT_DUMP_IR;
             break;
         case OPT_STATS:
-            args->opt.stats = 1;
+            args->flags |= WASMC_OPT_STATS;
             break;
         case OPT_WORK_SIZE:
             if (!parse_size(optarg, &args->work_size)) {
@@ -314,10 +314,9 @@ static wasmc_err_t print_table(const cli_args *args, const uint8_t *wasm,
                                uint32_t len, const wasmc_allocator *mem,
                                wasmc_result *res)
 {
-    wasmc_options opt = args->opt;
-    opt.dump_ir = 0;
     printf("\n");
-    wasmc_err_t err = wasmc_compile(wasm, len, mem, &opt, res);
+    wasmc_err_t err =
+        wasmc_compile(wasm, len, mem, args->flags & ~WASMC_OPT_DUMP_IR, res);
     free_aot(mem, res);
     return err;
 }
@@ -347,11 +346,12 @@ static bool compile(const cli_args *args, const uint8_t *wasm, uint32_t len)
         }
         wasmc_static_allocator(&mem, ram, (uint32_t)args->work_size);
     }
-    const bool table_apart = args->opt.stats && args->opt.dump_ir;
-    wasmc_options opt = args->opt;
-    opt.stats = args->opt.stats && !table_apart;
+    const uint32_t both = WASMC_OPT_STATS | WASMC_OPT_DUMP_IR;
+    const bool table_apart = (args->flags & both) == both;
+    const uint32_t flags = table_apart ? args->flags & ~WASMC_OPT_STATS :
+                                         args->flags;
     wasmc_result res;
-    wasmc_err_t err = wasmc_compile(wasm, len, &mem, &opt, &res);
+    wasmc_err_t err = wasmc_compile(wasm, len, &mem, flags, &res);
     bool good = false;
     if (err) {
         report_error(args, err, &res);
@@ -367,7 +367,7 @@ static bool compile(const cli_args *args, const uint8_t *wasm, uint32_t len)
             good = false;
         }
     }
-    if (!err && args->opt.stats) {
+    if (!err && (args->flags & WASMC_OPT_STATS)) {
         print_stats(&res);
     }
     free(ram);

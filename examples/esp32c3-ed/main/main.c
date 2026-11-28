@@ -321,7 +321,7 @@ static wasm_module_t compile_and_load(void)
     wasmc_static_allocator(&mem, ram, WASMC_RAM);
 
     int64_t start = esp_timer_get_time();
-    wasmc_err_t e = wasmc_compile(ed_wasm, ed_wasm_len, &mem, NULL, &res);
+    wasmc_err_t e = wasmc_compile(ed_wasm, ed_wasm_len, &mem, 0, &res);
     int64_t us = esp_timer_get_time() - start;
     if (e != WASMC_OK) {
         tty_printf("wasmc: %s\n", wasmc_strerror(e));

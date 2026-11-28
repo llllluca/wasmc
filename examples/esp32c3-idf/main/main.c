@@ -112,7 +112,7 @@ static bool load(const char *name, const uint8_t *wasm, uint32_t len,
     wasmc_static_allocator(&mem, wasmc_ram, sizeof wasmc_ram);
 
     int64_t start = esp_timer_get_time();
-    wasmc_err_t e = wasmc_compile(wasm, len, &mem, NULL, &res);
+    wasmc_err_t e = wasmc_compile(wasm, len, &mem, 0, &res);
     int64_t us = esp_timer_get_time() - start;
     if (e != WASMC_OK) {
         printf("%s: wasmc: %s\n", name, wasmc_strerror(e));

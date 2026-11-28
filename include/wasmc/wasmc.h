@@ -25,31 +25,43 @@
 #include "wasmc/error.h"
 #include <stdint.h>
 
-/**
- * struct wasmc_options - Compilation options.
- * @no_bounds_checks: 1: no software memory bounds checks.
- * @no_aux_stack_check: 1: no __stack_pointer overflow/underflow check.
- * @long_branches: 1: always use the long branch forms (testing).
- * @dump_ir: 1: print the IR of every function to stdout.
- * @stats: 1: print a table of the sizes of every function to stdout:
- *         measured vs actual IR sizes, and the work memory it took.
+/*
+ * Compilation options: the @flags of wasmc_compile(), a bitmap of
+ * WASMC_OPT_*; 0 means the defaults: every runtime check enabled, nothing
+ * printed.
  *
- * The first three change the generated code. @dump_ir and @stats are host
- * debugging aids: they work only in builds with -DIR_ENABLE_DUMP, and are
- * silently ignored in the others.
- *
- * A zeroed struct (or a NULL pointer passed to wasmc_compile()) means the
- * defaults: every runtime check enabled, nothing printed.
+ * The first three change the generated code. %WASMC_OPT_DUMP_IR and
+ * %WASMC_OPT_STATS are host debugging aids: they work only in builds with
+ * -DIR_ENABLE_DUMP, and are silently ignored in the others.
  */
-typedef struct {
-    /* code generation */
-    uint8_t no_bounds_checks;
-    uint8_t no_aux_stack_check;
-    uint8_t long_branches;
-    /* host debugging (-DIR_ENABLE_DUMP) */
-    uint8_t dump_ir;
-    uint8_t stats;
-} wasmc_options;
+
+/** define WASMC_OPT_NO_BOUNDS_CHECKS - No software memory bounds checks. */
+#define WASMC_OPT_NO_BOUNDS_CHECKS (1U << 0)
+
+/**
+ * define WASMC_OPT_NO_AUX_STACK_CHECK - No __stack_pointer
+ * overflow/underflow check.
+ */
+#define WASMC_OPT_NO_AUX_STACK_CHECK (1U << 1)
+
+/**
+ * define WASMC_OPT_LONG_BRANCHES - Always use the long branch forms
+ * (testing).
+ */
+#define WASMC_OPT_LONG_BRANCHES (1U << 2)
+
+/**
+ * define WASMC_OPT_DUMP_IR - Print the IR of every function to stdout
+ * (-DIR_ENABLE_DUMP).
+ */
+#define WASMC_OPT_DUMP_IR (1U << 3)
+
+/**
+ * define WASMC_OPT_STATS - Print a table of the sizes of every function to
+ * stdout: measured vs actual IR sizes, and the work memory it took
+ * (-DIR_ENABLE_DUMP).
+ */
+#define WASMC_OPT_STATS (1U << 4)
 
 /**
  * typedef wasmc_resize_fn - One region of a struct wasmc_allocator.
@@ -163,7 +175,7 @@ typedef struct {
  * @wasm: the WASM module.
  * @wasm_len: length of @wasm in bytes.
  * @mem: the memory: where the work blocks and the AOT file go.
- * @opt: compilation options, or NULL for the defaults.
+ * @flags: a bitmap of %WASMC_OPT_* options, 0 for the defaults.
  * @res: filled with the result, also on failure; may be NULL.
  *
  * Decodes, validates and compiles the module in [@wasm, @wasm + @wasm_len)
@@ -182,7 +194,7 @@ typedef struct {
  * if @wasm or @mem, or one of @mem's callbacks, is NULL.
  */
 wasmc_err_t wasmc_compile(const uint8_t *wasm, uint32_t wasm_len,
-                          const wasmc_allocator *mem, const wasmc_options *opt,
+                          const wasmc_allocator *mem, uint32_t flags,
                           wasmc_result *res);
 
 #endif /* WASMC_H_INCLUDED */

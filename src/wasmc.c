@@ -34,7 +34,7 @@
 /**
  * struct wc_run - The state of one wasmc_compile() run.
  * @module: the module.
- * @opt: the options.
+ * @flags: the options, a bitmap of WASMC_OPT_*.
  * @res: the result.
  * @user: the caller's allocator.
  * @mem: what the compiler allocates from: @user, counting the work bytes
@@ -48,7 +48,7 @@
  */
 typedef struct {
     const wdec_module_t *module;
-    const wasmc_options *opt;
+    uint32_t flags;
     wasmc_result *res;
     const wasmc_allocator *user;
     wasmc_allocator mem;
@@ -328,19 +328,19 @@ static wasmc_err_t compile_function(wc_run *run, uint32_t funcidx,
         goto error;
     }
 #ifdef IR_ENABLE_DUMP
-    if (run->opt->dump_ir) {
+    if (run->flags & WASMC_OPT_DUMP_IR) {
         print_dump(&build, funcidx, last);
     }
 #else
     (void)last;
 #endif
     err = emit_func(&build.func, run->module, funcidx, &ftype, run->writer,
-                    run->opt);
+                    run->flags);
     if (err) {
         goto error;
     }
 #ifdef IR_ENABLE_DUMP
-    if (run->opt->stats) {
+    if (run->flags & WASMC_OPT_STATS) {
         print_stats(run, funcidx, &meas, &build);
     }
 #endif
@@ -419,16 +419,12 @@ error:
 }
 
 wasmc_err_t wasmc_compile(const uint8_t *wasm, uint32_t wasm_len,
-                          const wasmc_allocator *mem, const wasmc_options *opt,
+                          const wasmc_allocator *mem, uint32_t flags,
                           wasmc_result *res)
 {
-    static const wasmc_options defaults;
     wasmc_result dummy;
     wdec_module_t module;
 
-    if (!opt) {
-        opt = &defaults;
-    }
     if (!res) {
         res = &dummy;
     }
@@ -447,7 +443,7 @@ wasmc_err_t wasmc_compile(const uint8_t *wasm, uint32_t wasm_len,
     }
     wc_run run = {
         .module = &module,
-        .opt = opt,
+        .flags = flags,
         .res = res,
         .user = mem,
         .presize = !(mem->flags & WASMC_ALLOC_OUT_IN_PLACE),

@@ -4242,7 +4242,7 @@ static void emit_body(em_t *ctx)
  * @funcidx: Index of the function.
  * @ftype: Its type.
  * @writer: The AOT writer; the code is its next function.
- * @opt: Compile options.
+ * @flags: Compile options, a bitmap of WASMC_OPT_*.
  *
  * Uses the scratch region of @func, released first (the builder's data is no
  * longer needed). Two passes: a sizing pass with long branches, then the real
@@ -4254,7 +4254,7 @@ static void emit_body(em_t *ctx)
  */
 wasmc_err_t emit_func(ir_func *func, const wdec_module_t *mod, uint32_t funcidx,
                       const wdec_functype_t *ftype, aotw_t *writer,
-                      const wasmc_options *opt)
+                      uint32_t flags)
 {
     em_t ctx;
     memset(&ctx, 0, sizeof ctx);
@@ -4262,8 +4262,8 @@ wasmc_err_t emit_func(ir_func *func, const wdec_module_t *mod, uint32_t funcidx,
     ctx.w = writer;
     ctx.m = mod;
     ctx.funcidx = funcidx;
-    ctx.bounds = !opt->no_bounds_checks;
-    ctx.aux_check = !opt->no_aux_stack_check;
+    ctx.bounds = !(flags & WASMC_OPT_NO_BOUNDS_CHECKS);
+    ctx.aux_check = !(flags & WASMC_OPT_NO_AUX_STACK_CHECK);
     ctx.ft = *ftype;
 
     /* the builder's scratch data is dead: reuse the whole scratch region */
@@ -4328,7 +4328,7 @@ wasmc_err_t emit_func(ir_func *func, const wdec_module_t *mod, uint32_t funcidx,
     if (ctx.err) {
         return ctx.err;
     }
-    ctx.short_br = size < RV_BRANCH_REACH && !opt->long_branches;
+    ctx.short_br = size < RV_BRANCH_REACH && !(flags & WASMC_OPT_LONG_BRANCHES);
 
     aotw_func_begin(writer);
     emit_body(&ctx);

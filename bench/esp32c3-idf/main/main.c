@@ -99,7 +99,7 @@ static void compile_measure(record *r, uint8_t **out)
     int64_t t = esp_timer_get_time();
     wasmc_allocator heap_alloc;
     wasmc_heap_allocator(&heap_alloc);
-    wasmc_err_t e = wasmc_compile(module_start, len, &heap_alloc, NULL, &res);
+    wasmc_err_t e = wasmc_compile(module_start, len, &heap_alloc, 0, &res);
     r->compile_us = esp_timer_get_time() - t;
     r->peak = peak_end(); /* with the output, still held */
     r->work = res.work_peak;

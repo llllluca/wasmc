@@ -76,7 +76,7 @@ The modules are already in `main/wasm_modules.h`. To change them, edit
    wasmc_allocator mem;
    wasmc_result res;
    wasmc_static_allocator(&mem, ram, sizeof ram);
-   if (wasmc_compile(wasm, wasm_len, &mem, NULL, &res) == WASMC_OK) {
+   if (wasmc_compile(wasm, wasm_len, &mem, 0, &res) == WASMC_OK) {
        wasm_module_t m = wasm_runtime_load(res.out, res.out_size, err, sizeof err);
        ...
    }

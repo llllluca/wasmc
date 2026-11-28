@@ -30,6 +30,6 @@
  */
 wasmc_err_t emit_func(ir_func *func, const wdec_module_t *mod, uint32_t funcidx,
                       const wdec_functype_t *ftype, aotw_t *writer,
-                      const wasmc_options *opt);
+                      uint32_t flags);
 
 #endif /* EMIT_H_INCLUDED */
