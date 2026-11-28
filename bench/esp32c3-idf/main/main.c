@@ -286,8 +286,16 @@ static void run_job(job *j)
 
 static void record_init(record *r)
 {
-    *r = (record){.code = -1, .compile_us = -1, .load_us = -1, .inst_us = -1,
-                  .run_us = -1, .peak = -1, .work = -1, .stack = -1};
+    *r = (record){
+        .code = -1,
+        .compile_us = -1,
+        .load_us = -1,
+        .inst_us = -1,
+        .run_us = -1,
+        .peak = -1,
+        .work = -1,
+        .stack = -1,
+    };
     strcpy(r->status, "ok");
 }
 
@@ -390,7 +398,7 @@ static void *bench_thread(void *arg)
         .mem_alloc_type = Alloc_With_Allocator,
         .mem_alloc_option.allocator = {.malloc_func = w_malloc,
                                        .realloc_func = w_realloc,
-                                       .free_func = w_free},
+                                       .free_func = w_free,},
     };
     if (!wasm_runtime_full_init(&init)) {
         printf("WAMR init failed\n");

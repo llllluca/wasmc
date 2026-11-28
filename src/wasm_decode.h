@@ -72,12 +72,12 @@
 
 /* wdec reuses the WebAssembly binary encoding of value types directly, so
  * no translation table is needed anywhere in the library. */
-#define WDEC_TYPE_I32     0x7F
-#define WDEC_TYPE_I64     0x7E
-#define WDEC_TYPE_F32     0x7D
-#define WDEC_TYPE_F64     0x7C
+#define WDEC_TYPE_I32 0x7F
+#define WDEC_TYPE_I64 0x7E
+#define WDEC_TYPE_F32 0x7D
+#define WDEC_TYPE_F64 0x7C
 #define WDEC_TYPE_FUNCREF 0x70
-#define WDEC_TYPE_EMPTY   0x40 /* blocktype: no result value */
+#define WDEC_TYPE_EMPTY 0x40 /* blocktype: no result value */
 
 /* Validator-internal marker for "unknown/polymorphic" operand type, used
  * only inside wdec_valtype_t values living on the caller-supplied operand
@@ -300,14 +300,14 @@ typedef enum {
 
 /* Shared kind values for import/export descriptors (the binary format
  * assigns the same 0..3 encoding to both). */
-#define WDEC_IMPKIND_FUNC   0x00
-#define WDEC_IMPKIND_TABLE  0x01
-#define WDEC_IMPKIND_MEM    0x02
+#define WDEC_IMPKIND_FUNC 0x00
+#define WDEC_IMPKIND_TABLE 0x01
+#define WDEC_IMPKIND_MEM 0x02
 #define WDEC_IMPKIND_GLOBAL 0x03
 
-#define WDEC_EXTKIND_FUNC   0x00
-#define WDEC_EXTKIND_TABLE  0x01
-#define WDEC_EXTKIND_MEM    0x02
+#define WDEC_EXTKIND_FUNC 0x00
+#define WDEC_EXTKIND_TABLE 0x01
+#define WDEC_EXTKIND_MEM 0x02
 #define WDEC_EXTKIND_GLOBAL 0x03
 
 /**
@@ -486,8 +486,8 @@ int wdec_type_iter_next(wdec_type_iter_t *iter, wdec_functype_t *out);
  * the loop ends by itself, check wdec_type_iter_err(&@iter) to tell the end
  * from a decoding error.
  */
-#define WDEC_FOR_EACH_TYPE(iter, ftype, mod)                                   \
-    for (wdec_type_iter_init(&(iter), (mod));                                  \
+#define WDEC_FOR_EACH_TYPE(iter, ftype, mod)  \
+    for (wdec_type_iter_init(&(iter), (mod)); \
          wdec_type_iter_next(&(iter), &(ftype));)
 
 /**
@@ -609,8 +609,8 @@ int wdec_import_iter_next(wdec_import_iter_t *iter, wdec_import_t *out);
  * the loop ends by itself, check wdec_import_iter_err(&@iter) to tell the end
  * from a decoding error.
  */
-#define WDEC_FOR_EACH_IMPORT(iter, imp, mod)                                   \
-    for (wdec_import_iter_init(&(iter), (mod));                                \
+#define WDEC_FOR_EACH_IMPORT(iter, imp, mod)    \
+    for (wdec_import_iter_init(&(iter), (mod)); \
          wdec_import_iter_next(&(iter), &(imp));)
 
 /**
@@ -730,8 +730,8 @@ int wdec_locals_iter_next(wdec_locals_iter_t *iter, uint32_t *count,
  * the loop ends by itself, check wdec_locals_iter_err(&@iter) to tell the end
  * from a decoding error.
  */
-#define WDEC_FOR_EACH_LOCALS(iter, count, valtype, func)                       \
-    for (wdec_locals_iter_init(&(iter), (func));                               \
+#define WDEC_FOR_EACH_LOCALS(iter, count, valtype, func) \
+    for (wdec_locals_iter_init(&(iter), (func));         \
          wdec_locals_iter_next(&(iter), &(count), &(valtype));)
 
 /**
@@ -800,8 +800,8 @@ int wdec_func_iter_next(wdec_func_iter_t *iter, wdec_func_t *out);
  * the loop ends by itself, check wdec_func_iter_err(&@iter) to tell the end
  * from a decoding error.
  */
-#define WDEC_FOR_EACH_FUNC(iter, func, mod)                                    \
-    for (wdec_func_iter_init(&(iter), (mod));                                  \
+#define WDEC_FOR_EACH_FUNC(iter, func, mod)   \
+    for (wdec_func_iter_init(&(iter), (mod)); \
          wdec_func_iter_next(&(iter), &(func));)
 
 /**
@@ -986,8 +986,8 @@ int wdec_br_table_label_iter_next(wdec_br_table_label_iter_t *iter,
  * the loop ends by itself, check wdec_br_table_label_iter_err(&@iter) to tell
  * the end from a decoding error.
  */
-#define WDEC_FOR_EACH_BR_TABLE_LABEL(iter, label, tbl)                         \
-    for (wdec_br_table_label_iter_init(&(iter), (tbl));                        \
+#define WDEC_FOR_EACH_BR_TABLE_LABEL(iter, label, tbl)  \
+    for (wdec_br_table_label_iter_init(&(iter), (tbl)); \
          wdec_br_table_label_iter_next(&(iter), &(label));)
 
 /**
@@ -1118,8 +1118,8 @@ int wdec_instr_iter_next(wdec_instr_iter_t *iter, wdec_instr_t *out);
  * the loop ends by itself, check wdec_instr_iter_err(&@iter) to tell the end of
  * the body from a decoding error.
  */
-#define WDEC_FOR_EACH_INSTR(iter, ins, func)                                   \
-    for (wdec_instr_iter_init(&(iter), (func));                                \
+#define WDEC_FOR_EACH_INSTR(iter, ins, func)    \
+    for (wdec_instr_iter_init(&(iter), (func)); \
          wdec_instr_iter_next(&(iter), &(ins));)
 
 /**
@@ -1189,8 +1189,8 @@ int wdec_table_iter_next(wdec_table_iter_t *iter, wdec_table_t *out);
  * the loop ends by itself, check wdec_table_iter_err(&@iter) to tell the end
  * from a decoding error.
  */
-#define WDEC_FOR_EACH_TABLE(iter, table, mod)                                  \
-    for (wdec_table_iter_init(&(iter), (mod));                                 \
+#define WDEC_FOR_EACH_TABLE(iter, table, mod)  \
+    for (wdec_table_iter_init(&(iter), (mod)); \
          wdec_table_iter_next(&(iter), &(table));)
 
 /**
@@ -1276,8 +1276,8 @@ int wdec_mem_iter_next(wdec_mem_iter_t *iter, wdec_limits_t *out);
  * the loop ends by itself, check wdec_mem_iter_err(&@iter) to tell the end from
  * a decoding error.
  */
-#define WDEC_FOR_EACH_MEM(iter, lim, mod)                                      \
-    for (wdec_mem_iter_init(&(iter), (mod));                                   \
+#define WDEC_FOR_EACH_MEM(iter, lim, mod)    \
+    for (wdec_mem_iter_init(&(iter), (mod)); \
          wdec_mem_iter_next(&(iter), &(lim));)
 
 /**
@@ -1377,8 +1377,8 @@ int wdec_global_iter_next(wdec_global_iter_t *iter, wdec_global_t *out);
  * the loop ends by itself, check wdec_global_iter_err(&@iter) to tell the end
  * from a decoding error.
  */
-#define WDEC_FOR_EACH_GLOBAL(iter, glob, mod)                                  \
-    for (wdec_global_iter_init(&(iter), (mod));                                \
+#define WDEC_FOR_EACH_GLOBAL(iter, glob, mod)   \
+    for (wdec_global_iter_init(&(iter), (mod)); \
          wdec_global_iter_next(&(iter), &(glob));)
 
 /**
@@ -1495,8 +1495,8 @@ int wdec_export_iter_next(wdec_export_iter_t *iter, wdec_export_t *out);
  * the loop ends by itself, check wdec_export_iter_err(&@iter) to tell the end
  * from a decoding error.
  */
-#define WDEC_FOR_EACH_EXPORT(iter, exp, mod)                                   \
-    for (wdec_export_iter_init(&(iter), (mod));                                \
+#define WDEC_FOR_EACH_EXPORT(iter, exp, mod)    \
+    for (wdec_export_iter_init(&(iter), (mod)); \
          wdec_export_iter_next(&(iter), &(exp));)
 
 /**
@@ -1616,8 +1616,8 @@ int wdec_elem_iter_next(wdec_elem_iter_t *iter, wdec_elem_t *out);
  * the loop ends by itself, check wdec_elem_iter_err(&@iter) to tell the end
  * from a decoding error.
  */
-#define WDEC_FOR_EACH_ELEM(iter, elem, mod)                                    \
-    for (wdec_elem_iter_init(&(iter), (mod));                                  \
+#define WDEC_FOR_EACH_ELEM(iter, elem, mod)   \
+    for (wdec_elem_iter_init(&(iter), (mod)); \
          wdec_elem_iter_next(&(iter), &(elem));)
 
 /**
@@ -1698,8 +1698,8 @@ int wdec_elem_funcidx_iter_next(wdec_elem_funcidx_iter_t *iter, uint32_t *out);
  * the loop ends by itself, check wdec_elem_funcidx_iter_err(&@iter) to tell the
  * end from a decoding error.
  */
-#define WDEC_FOR_EACH_ELEM_FUNCIDX(iter, fidx, elem)                           \
-    for (wdec_elem_funcidx_iter_init(&(iter), (elem));                         \
+#define WDEC_FOR_EACH_ELEM_FUNCIDX(iter, fidx, elem)   \
+    for (wdec_elem_funcidx_iter_init(&(iter), (elem)); \
          wdec_elem_funcidx_iter_next(&(iter), &(fidx));)
 
 /**
@@ -1775,8 +1775,8 @@ int wdec_data_iter_next(wdec_data_iter_t *iter, wdec_data_t *out);
  * the loop ends by itself, check wdec_data_iter_err(&@iter) to tell the end
  * from a decoding error.
  */
-#define WDEC_FOR_EACH_DATA(iter, data, mod)                                    \
-    for (wdec_data_iter_init(&(iter), (mod));                                  \
+#define WDEC_FOR_EACH_DATA(iter, data, mod)   \
+    for (wdec_data_iter_init(&(iter), (mod)); \
          wdec_data_iter_next(&(iter), &(data));)
 
 /**

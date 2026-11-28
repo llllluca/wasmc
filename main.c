@@ -37,15 +37,21 @@ static void print_usage(FILE *stream)
         "  -o <file>              Place the output into <file> (default "
         "a.aot).\n"
         "  --no-bounds-checks     Do not check linear memory accesses.\n"
-        "  --no-aux-stack-check   Do not check the __stack_pointer global.\n"
-        "  --long-branches        Always use the long branch forms (testing).\n"
-        "  --dump-ir              Dump the IR of every function to stdout.\n"
+        "  --no-aux-stack-check   Do not check the __stack_pointer "
+        "global.\n"
+        "  --long-branches        Always use the long branch forms "
+        "(testing).\n"
+        "  --dump-ir              Dump the IR of every function to "
+        "stdout.\n"
         "  --stats                Print the memory the compilation took\n"
         "                         (and, in builds with -DIR_ENABLE_DUMP,\n"
-        "                         measured vs actual IR sizes per function).\n"
-        "  --work-size <bytes>    Compile in one buffer of that size, work\n"
+        "                         measured vs actual IR sizes per "
+        "function).\n"
+        "  --work-size <bytes>    Compile in one buffer of that size, "
+        "work\n"
         "                         memory and AOT file, as on a device; by\n"
-        "                         default the memory comes from the heap.\n";
+        "                         default the memory comes from the "
+        "heap.\n";
     fprintf(stream, "%s\n", usage);
 }
 
@@ -108,14 +114,14 @@ static int parse_args(int argc, char **argv, cli_args *args)
         OPT_WORK_SIZE
     };
     static const struct option long_options[] = {
-        {"help", no_argument, NULL, 'h'},
-        {"no-bounds-checks", no_argument, NULL, OPT_NO_BOUNDS},
-        {"no-aux-stack-check", no_argument, NULL, OPT_NO_AUX},
-        {"long-branches", no_argument, NULL, OPT_LONG_BR},
-        {"dump-ir", no_argument, NULL, OPT_DUMP_IR},
-        {"stats", no_argument, NULL, OPT_STATS},
-        {"work-size", required_argument, NULL, OPT_WORK_SIZE},
-        {NULL, 0, NULL, 0},
+        { "help", no_argument, NULL, 'h' },
+        { "no-bounds-checks", no_argument, NULL, OPT_NO_BOUNDS },
+        { "no-aux-stack-check", no_argument, NULL, OPT_NO_AUX },
+        { "long-branches", no_argument, NULL, OPT_LONG_BR },
+        { "dump-ir", no_argument, NULL, OPT_DUMP_IR },
+        { "stats", no_argument, NULL, OPT_STATS },
+        { "work-size", required_argument, NULL, OPT_WORK_SIZE },
+        { NULL, 0, NULL, 0 },
     };
     int chr;
     while ((chr = getopt_long(argc, argv, "ho:", long_options, NULL)) != -1) {
@@ -448,7 +454,7 @@ int main(int argc, char **argv)
         print_usage(stderr);
         return EXIT_FAILURE;
     }
-    cli_args args = {0};
+    cli_args args = { 0 };
     int status = parse_args(argc, argv, &args);
     if (status >= 0) {
         return status;

@@ -44,10 +44,10 @@ extern "C" {
 /* ------------------------------------------------------------------------ */
 
 typedef uint64_t ir_insn; /* one 64-bit slot                                  */
-typedef uint16_t ir_ref;  /* slot index == SSA value id                       */
-typedef uint16_t ir_blk;  /* basic block id                                   */
+typedef uint16_t ir_ref; /* slot index == SSA value id                       */
+typedef uint16_t ir_blk; /* basic block id                                   */
 
-#define IR_NIL       0xFFFFu /* "no value" / "no block" / end of chain           */
+#define IR_NIL 0xFFFFu /* "no value" / "no block" / end of chain           */
 #define IR_MAX_SLOTS 0xFFFFu /* slot ids are 0..0xFFFE */
 
 /* Value types (WASM 1.0). Stored in 3 bits. */
@@ -154,7 +154,7 @@ static inline unsigned ir_hi16(uint32_t val)
 }
 
 /* flags */
-#define IR_FL_WIDE                                                             \
+#define IR_FL_WIDE \
     1u /* load/store: 32-bit offset lives in a following ext slot */
 
 /* ------------------------------------------------------------------------ */
@@ -167,17 +167,17 @@ static inline unsigned ir_hi16(uint32_t val)
 /* operand lists (PHI, CALL, CALL_INDIRECT) are handled specially by passes.*/
 /* ------------------------------------------------------------------------ */
 
-#define IR_A_EFFECT                                                            \
-    1U               /* side effect: never removable                         */
+#define IR_A_EFFECT \
+    1U /* side effect: never removable                         */
 #define IR_A_TERM 2U /* block terminator */
-#define IR_A_READS                                                             \
-    4U               /* reads memory/global state: removable, order-sensitive */
+#define IR_A_READS \
+    4U /* reads memory/global state: removable, order-sensitive */
 #define IR_A_TRAP 8U /* may trap at run time: never removable */
 
-#define IR_M_A   1U
-#define IR_M_B   2U
-#define IR_M_C   4U
-#define IR_M_AB  (IR_M_A | IR_M_B)
+#define IR_M_A 1U
+#define IR_M_B 2U
+#define IR_M_C 4U
+#define IR_M_AB (IR_M_A | IR_M_B)
 #define IR_M_ABC (IR_M_A | IR_M_B | IR_M_C)
 
 /*
@@ -202,104 +202,104 @@ static inline unsigned ir_hi16(uint32_t val)
  * replacement value NOP         a = number of extra slots to skip (killed
  * multi-slot insn)
  */
-#define IR_OPCODES(X)                                                          \
-    X(NOP, "nop", 0, 0)                                                        \
-    X(FWD, "fwd", 0, 0)                                                        \
-    X(PARAM, "param", 0, 0)                                                    \
-    X(PHI, "phi", 0, 0)                                                        \
-    X(CONST32, "const32", 0, 0)                                                \
-    X(CONST64, "const64", 0, 0)                                                \
-    /* integer unary */                                                        \
-    X(CLZ, "clz", 0, IR_M_A)                                                   \
-    X(CTZ, "ctz", 0, IR_M_A)                                                   \
-    X(POPCNT, "popcnt", 0, IR_M_A)                                             \
-    X(EQZ, "eqz", 0, IR_M_A)                                                   \
-    /* integer binary (ty = I32/I64) */                                        \
-    X(ADD, "add", 0, IR_M_AB)                                                  \
-    X(SUB, "sub", 0, IR_M_AB)                                                  \
-    X(MUL, "mul", 0, IR_M_AB)                                                  \
-    X(DIV_S, "div_s", IR_A_TRAP, IR_M_AB)                                      \
-    X(DIV_U, "div_u", IR_A_TRAP, IR_M_AB)                                      \
-    X(REM_S, "rem_s", IR_A_TRAP, IR_M_AB)                                      \
-    X(REM_U, "rem_u", IR_A_TRAP, IR_M_AB)                                      \
-    X(AND, "and", 0, IR_M_AB)                                                  \
-    X(OR, "or", 0, IR_M_AB)                                                    \
-    X(XOR, "xor", 0, IR_M_AB)                                                  \
-    X(SHL, "shl", 0, IR_M_AB)                                                  \
-    X(SHR_S, "shr_s", 0, IR_M_AB)                                              \
-    X(SHR_U, "shr_u", 0, IR_M_AB)                                              \
-    X(ROTL, "rotl", 0, IR_M_AB)                                                \
-    X(ROTR, "rotr", 0, IR_M_AB)                                                \
-    /* integer comparisons (ty = I32) */                                       \
-    X(EQ, "eq", 0, IR_M_AB)                                                    \
-    X(NE, "ne", 0, IR_M_AB)                                                    \
-    X(LT_S, "lt_s", 0, IR_M_AB)                                                \
-    X(LT_U, "lt_u", 0, IR_M_AB)                                                \
-    X(GT_S, "gt_s", 0, IR_M_AB)                                                \
-    X(GT_U, "gt_u", 0, IR_M_AB)                                                \
-    X(LE_S, "le_s", 0, IR_M_AB)                                                \
-    X(LE_U, "le_u", 0, IR_M_AB)                                                \
-    X(GE_S, "ge_s", 0, IR_M_AB)                                                \
-    X(GE_U, "ge_u", 0, IR_M_AB)                                                \
-    /* float unary (ty = F32/F64) */                                           \
-    X(FABS, "fabs", 0, IR_M_A)                                                 \
-    X(FNEG, "fneg", 0, IR_M_A)                                                 \
-    X(FCEIL, "fceil", 0, IR_M_A)                                               \
-    X(FFLOOR, "ffloor", 0, IR_M_A)                                             \
-    X(FTRUNC, "ftrunc", 0, IR_M_A)                                             \
-    X(FNEAREST, "fnearest", 0, IR_M_A)                                         \
-    X(FSQRT, "fsqrt", 0, IR_M_A)                                               \
-    /* float binary */                                                         \
-    X(FADD, "fadd", 0, IR_M_AB)                                                \
-    X(FSUB, "fsub", 0, IR_M_AB)                                                \
-    X(FMUL, "fmul", 0, IR_M_AB)                                                \
-    X(FDIV, "fdiv", 0, IR_M_AB)                                                \
-    X(FMIN, "fmin", 0, IR_M_AB)                                                \
-    X(FMAX, "fmax", 0, IR_M_AB)                                                \
-    X(FCOPYSIGN, "fcopysign", 0, IR_M_AB)                                      \
-    /* float comparisons (ty = I32) */                                         \
-    X(FEQ, "feq", 0, IR_M_AB)                                                  \
-    X(FNE, "fne", 0, IR_M_AB)                                                  \
-    X(FLT, "flt", 0, IR_M_AB)                                                  \
-    X(FGT, "fgt", 0, IR_M_AB)                                                  \
-    X(FLE, "fle", 0, IR_M_AB)                                                  \
-    X(FGE, "fge", 0, IR_M_AB)                                                  \
-    /* conversions (ty = destination type, source type = type of a) */         \
-    X(WRAP, "wrap", 0, IR_M_A)         /* i64 -> i32                    */     \
-    X(EXTEND_S, "extend_s", 0, IR_M_A) /* i32 -> i64                    */     \
-    X(EXTEND_U, "extend_u", 0, IR_M_A)                                         \
-    X(TRUNC_S, "trunc_s", IR_A_TRAP, IR_M_A) /* float -> int */                \
-    X(TRUNC_U, "trunc_u", IR_A_TRAP, IR_M_A)                                   \
-    X(CONVERT_S, "convert_s", 0, IR_M_A) /* int -> float                  */   \
-    X(CONVERT_U, "convert_u", 0, IR_M_A)                                       \
-    X(DEMOTE, "demote", 0, IR_M_A)   /* f64 -> f32                    */       \
-    X(PROMOTE, "promote", 0, IR_M_A) /* f32 -> f64                    */       \
-    X(REINTERPRET, "reinterpret", 0, IR_M_A)                                   \
-    X(SELECT, "select", 0, IR_M_ABC)                                           \
-    /* memory: LOAD..STORE32 must stay contiguous, loads first */              \
-    X(LOAD, "load", IR_A_READS | IR_A_TRAP, IR_M_A)                            \
-    X(LOAD8_S, "load8_s", IR_A_READS | IR_A_TRAP, IR_M_A)                      \
-    X(LOAD8_U, "load8_u", IR_A_READS | IR_A_TRAP, IR_M_A)                      \
-    X(LOAD16_S, "load16_s", IR_A_READS | IR_A_TRAP, IR_M_A)                    \
-    X(LOAD16_U, "load16_u", IR_A_READS | IR_A_TRAP, IR_M_A)                    \
-    X(LOAD32_S, "load32_s", IR_A_READS | IR_A_TRAP, IR_M_A)                    \
-    X(LOAD32_U, "load32_u", IR_A_READS | IR_A_TRAP, IR_M_A)                    \
-    X(STORE, "store", IR_A_EFFECT | IR_A_TRAP, IR_M_AB)                        \
-    X(STORE8, "store8", IR_A_EFFECT | IR_A_TRAP, IR_M_AB)                      \
-    X(STORE16, "store16", IR_A_EFFECT | IR_A_TRAP, IR_M_AB)                    \
-    X(STORE32, "store32", IR_A_EFFECT | IR_A_TRAP, IR_M_AB)                    \
-    X(MEM_SIZE, "memory.size", IR_A_READS, 0)                                  \
-    X(MEM_GROW, "memory.grow", IR_A_EFFECT, IR_M_A)                            \
-    X(GLOBAL_GET, "global.get", IR_A_READS, 0)                                 \
-    X(GLOBAL_SET, "global.set", IR_A_EFFECT | IR_A_TRAP,                       \
-      IR_M_A) /* aux stack check */                                            \
-    X(CALL, "call", IR_A_EFFECT | IR_A_TRAP, 0)                                \
-    X(CALL_INDIRECT, "call_indirect", IR_A_EFFECT | IR_A_TRAP, IR_M_B)         \
-    /* terminators */                                                          \
-    X(BR, "br", IR_A_TERM, 0)                                                  \
-    X(BR_IF, "br_if", IR_A_TERM, IR_M_A)                                       \
-    X(BR_TABLE, "br_table", IR_A_TERM, IR_M_A)                                 \
-    X(RETURN, "return", IR_A_TERM, IR_M_A)                                     \
+#define IR_OPCODES(X)                                                        \
+    X(NOP, "nop", 0, 0)                                                      \
+    X(FWD, "fwd", 0, 0)                                                      \
+    X(PARAM, "param", 0, 0)                                                  \
+    X(PHI, "phi", 0, 0)                                                      \
+    X(CONST32, "const32", 0, 0)                                              \
+    X(CONST64, "const64", 0, 0)                                              \
+    /* integer unary */                                                      \
+    X(CLZ, "clz", 0, IR_M_A)                                                 \
+    X(CTZ, "ctz", 0, IR_M_A)                                                 \
+    X(POPCNT, "popcnt", 0, IR_M_A)                                           \
+    X(EQZ, "eqz", 0, IR_M_A)                                                 \
+    /* integer binary (ty = I32/I64) */                                      \
+    X(ADD, "add", 0, IR_M_AB)                                                \
+    X(SUB, "sub", 0, IR_M_AB)                                                \
+    X(MUL, "mul", 0, IR_M_AB)                                                \
+    X(DIV_S, "div_s", IR_A_TRAP, IR_M_AB)                                    \
+    X(DIV_U, "div_u", IR_A_TRAP, IR_M_AB)                                    \
+    X(REM_S, "rem_s", IR_A_TRAP, IR_M_AB)                                    \
+    X(REM_U, "rem_u", IR_A_TRAP, IR_M_AB)                                    \
+    X(AND, "and", 0, IR_M_AB)                                                \
+    X(OR, "or", 0, IR_M_AB)                                                  \
+    X(XOR, "xor", 0, IR_M_AB)                                                \
+    X(SHL, "shl", 0, IR_M_AB)                                                \
+    X(SHR_S, "shr_s", 0, IR_M_AB)                                            \
+    X(SHR_U, "shr_u", 0, IR_M_AB)                                            \
+    X(ROTL, "rotl", 0, IR_M_AB)                                              \
+    X(ROTR, "rotr", 0, IR_M_AB)                                              \
+    /* integer comparisons (ty = I32) */                                     \
+    X(EQ, "eq", 0, IR_M_AB)                                                  \
+    X(NE, "ne", 0, IR_M_AB)                                                  \
+    X(LT_S, "lt_s", 0, IR_M_AB)                                              \
+    X(LT_U, "lt_u", 0, IR_M_AB)                                              \
+    X(GT_S, "gt_s", 0, IR_M_AB)                                              \
+    X(GT_U, "gt_u", 0, IR_M_AB)                                              \
+    X(LE_S, "le_s", 0, IR_M_AB)                                              \
+    X(LE_U, "le_u", 0, IR_M_AB)                                              \
+    X(GE_S, "ge_s", 0, IR_M_AB)                                              \
+    X(GE_U, "ge_u", 0, IR_M_AB)                                              \
+    /* float unary (ty = F32/F64) */                                         \
+    X(FABS, "fabs", 0, IR_M_A)                                               \
+    X(FNEG, "fneg", 0, IR_M_A)                                               \
+    X(FCEIL, "fceil", 0, IR_M_A)                                             \
+    X(FFLOOR, "ffloor", 0, IR_M_A)                                           \
+    X(FTRUNC, "ftrunc", 0, IR_M_A)                                           \
+    X(FNEAREST, "fnearest", 0, IR_M_A)                                       \
+    X(FSQRT, "fsqrt", 0, IR_M_A)                                             \
+    /* float binary */                                                       \
+    X(FADD, "fadd", 0, IR_M_AB)                                              \
+    X(FSUB, "fsub", 0, IR_M_AB)                                              \
+    X(FMUL, "fmul", 0, IR_M_AB)                                              \
+    X(FDIV, "fdiv", 0, IR_M_AB)                                              \
+    X(FMIN, "fmin", 0, IR_M_AB)                                              \
+    X(FMAX, "fmax", 0, IR_M_AB)                                              \
+    X(FCOPYSIGN, "fcopysign", 0, IR_M_AB)                                    \
+    /* float comparisons (ty = I32) */                                       \
+    X(FEQ, "feq", 0, IR_M_AB)                                                \
+    X(FNE, "fne", 0, IR_M_AB)                                                \
+    X(FLT, "flt", 0, IR_M_AB)                                                \
+    X(FGT, "fgt", 0, IR_M_AB)                                                \
+    X(FLE, "fle", 0, IR_M_AB)                                                \
+    X(FGE, "fge", 0, IR_M_AB)                                                \
+    /* conversions (ty = destination type, source type = type of a) */       \
+    X(WRAP, "wrap", 0, IR_M_A) /* i64 -> i32                    */           \
+    X(EXTEND_S, "extend_s", 0, IR_M_A) /* i32 -> i64                    */   \
+    X(EXTEND_U, "extend_u", 0, IR_M_A)                                       \
+    X(TRUNC_S, "trunc_s", IR_A_TRAP, IR_M_A) /* float -> int */              \
+    X(TRUNC_U, "trunc_u", IR_A_TRAP, IR_M_A)                                 \
+    X(CONVERT_S, "convert_s", 0, IR_M_A) /* int -> float                  */ \
+    X(CONVERT_U, "convert_u", 0, IR_M_A)                                     \
+    X(DEMOTE, "demote", 0, IR_M_A) /* f64 -> f32                    */       \
+    X(PROMOTE, "promote", 0, IR_M_A) /* f32 -> f64                    */     \
+    X(REINTERPRET, "reinterpret", 0, IR_M_A)                                 \
+    X(SELECT, "select", 0, IR_M_ABC)                                         \
+    /* memory: LOAD..STORE32 must stay contiguous, loads first */            \
+    X(LOAD, "load", IR_A_READS | IR_A_TRAP, IR_M_A)                          \
+    X(LOAD8_S, "load8_s", IR_A_READS | IR_A_TRAP, IR_M_A)                    \
+    X(LOAD8_U, "load8_u", IR_A_READS | IR_A_TRAP, IR_M_A)                    \
+    X(LOAD16_S, "load16_s", IR_A_READS | IR_A_TRAP, IR_M_A)                  \
+    X(LOAD16_U, "load16_u", IR_A_READS | IR_A_TRAP, IR_M_A)                  \
+    X(LOAD32_S, "load32_s", IR_A_READS | IR_A_TRAP, IR_M_A)                  \
+    X(LOAD32_U, "load32_u", IR_A_READS | IR_A_TRAP, IR_M_A)                  \
+    X(STORE, "store", IR_A_EFFECT | IR_A_TRAP, IR_M_AB)                      \
+    X(STORE8, "store8", IR_A_EFFECT | IR_A_TRAP, IR_M_AB)                    \
+    X(STORE16, "store16", IR_A_EFFECT | IR_A_TRAP, IR_M_AB)                  \
+    X(STORE32, "store32", IR_A_EFFECT | IR_A_TRAP, IR_M_AB)                  \
+    X(MEM_SIZE, "memory.size", IR_A_READS, 0)                                \
+    X(MEM_GROW, "memory.grow", IR_A_EFFECT, IR_M_A)                          \
+    X(GLOBAL_GET, "global.get", IR_A_READS, 0)                               \
+    X(GLOBAL_SET, "global.set", IR_A_EFFECT | IR_A_TRAP,                     \
+      IR_M_A) /* aux stack check */                                          \
+    X(CALL, "call", IR_A_EFFECT | IR_A_TRAP, 0)                              \
+    X(CALL_INDIRECT, "call_indirect", IR_A_EFFECT | IR_A_TRAP, IR_M_B)       \
+    /* terminators */                                                        \
+    X(BR, "br", IR_A_TERM, 0)                                                \
+    X(BR_IF, "br_if", IR_A_TERM, IR_M_A)                                     \
+    X(BR_TABLE, "br_table", IR_A_TERM, IR_M_A)                               \
+    X(RETURN, "return", IR_A_TERM, IR_M_A)                                   \
     X(UNREACHABLE, "unreachable", IR_A_TERM | IR_A_TRAP, 0) /* trap 0 */
 
 #define IR_X_ENUM(id, name, attr, mask) IR_OP_##id,
@@ -343,9 +343,9 @@ static inline int ir_op_removable(unsigned opcode)
  * Predecessors are a chain in the edge pool (most recently added first). */
 typedef struct ir_block {
     uint16_t first; /* first body slot, IR_NIL until ir_block_begin()      */
-    uint16_t end;   /* one past last body slot                              */
-    uint16_t term;  /* slot of the terminator, IR_NIL until emitted         */
-    uint16_t phi_head;  /* first phi of this block or IR_NIL  */
+    uint16_t end; /* one past last body slot                              */
+    uint16_t term; /* slot of the terminator, IR_NIL until emitted         */
+    uint16_t phi_head; /* first phi of this block or IR_NIL  */
     uint16_t pred_head; /* first edge in the pred chain or IR_NIL */
     uint16_t npreds;
 } ir_block;
@@ -358,7 +358,7 @@ typedef struct ir_edge {
 /* Capacities given to ir_init(). Size them from the WASM function body. */
 typedef struct ir_limits {
     uint16_t insn_slots; /* instruction + ext slots: a bound, fixed          */
-    uint16_t phi_slots;  /* first capacity of the phi region, which grows    */
+    uint16_t phi_slots; /* first capacity of the phi region, which grows    */
     uint16_t max_blocks;
     uint16_t max_edges;
 } ir_limits;
@@ -384,7 +384,7 @@ struct ir_chunk;
 
 /* entries of ir_func.const_cache (a power of two) */
 #define IR_CONST_CACHE_BITS 7u
-#define IR_CONST_CACHE      (1u << IR_CONST_CACHE_BITS)
+#define IR_CONST_CACHE (1u << IR_CONST_CACHE_BITS)
 /* ir_const_cache_idx(): small values of different types apart by this */
 #define IR_CONST_TYPE_STRIDE 37u
 /* ir_const_cache_idx(): the type goes into the top bits of a large value */
@@ -395,14 +395,14 @@ typedef struct ir_func {
     ir_block *blocks;
     ir_edge *edges;
     uint16_t *layout; /* block ids in emission (== reverse post order) order */
-    void *arena;      /* work block of blocks, edges and layout             */
+    void *arena; /* work block of blocks, edges and layout             */
     uint32_t arena_size;
     /* scratch: the current chunk (none at first, see ir_init()) */
     uint8_t *scratch;
     uint32_t scratch_cap;
     uint32_t scratch_used;
-    uint32_t scratch_base;  /* bytes used in the chunks below the current   */
-    uint32_t scratch_peak;  /* most scratch bytes used at once              */
+    uint32_t scratch_base; /* bytes used in the chunks below the current   */
+    uint32_t scratch_peak; /* most scratch bytes used at once              */
     struct ir_chunk *chunk; /* the current chunk, NULL: none                */
     const wasmc_allocator *mem; /* gives the arena, the slots, the chunks  */
 
@@ -410,17 +410,17 @@ typedef struct ir_func {
     uint16_t max_blocks;
     uint16_t max_edges;
 
-    uint16_t ninsn;     /* next free slot in the low region                  */
-    uint16_t phi_base;  /* first slot of the phi region (low capacity)       */
-    uint16_t phi_top;   /* next free slot of the phi region                  */
+    uint16_t ninsn; /* next free slot in the low region                  */
+    uint16_t phi_base; /* first slot of the phi region (low capacity)       */
+    uint16_t phi_top; /* next free slot of the phi region                  */
     uint16_t phi_grows; /* times the phi region was enlarged                */
     uint16_t nblocks;
     uint16_t nedges;
     uint16_t nlayout;
     uint16_t nfwd; /* number of phis forwarded (removed)                  */
-    uint16_t cur;  /* currently open block or IR_NIL                      */
+    uint16_t cur; /* currently open block or IR_NIL                      */
     uint8_t terminated; /* current block already has its terminator */
-    uint8_t finalized;  /* ir_finalize() ran: the slots no longer grow     */
+    uint8_t finalized; /* ir_finalize() ran: the slots no longer grow     */
     uint8_t err; /* wasmc_err_t (WASMC_ERR_IR_*), sticky                */
     /* recent constants, by a hash of their bits: a constant equal to one
      * already emitted is that one (checked on the slot itself, so a stale
@@ -432,9 +432,9 @@ typedef struct ir_func {
  * CONST64 (its bits in the ext slot). */
 static inline ir_insn ir_const_head(int wide, unsigned type, uint32_t bits)
 {
-    return wide
-               ? ir_mk(IR_OP_CONST64, type, 0, 0, 0, 0)
-               : ir_mk(IR_OP_CONST32, type, 0, 0, ir_lo16(bits), ir_hi16(bits));
+    return wide ?
+               ir_mk(IR_OP_CONST64, type, 0, 0, 0, 0) :
+               ir_mk(IR_OP_CONST32, type, 0, 0, ir_lo16(bits), ir_hi16(bits));
 }
 
 /* The const_cache entry of a constant of IR type `type` with value bits
@@ -508,9 +508,11 @@ typedef struct {
 } ir_layout;
 
 /* the layout of an array of `count` objects of `type` */
-#define IR_ARRAY(type, count)                                                  \
-    ((ir_layout){.size = (uint32_t)((count) * sizeof(type)),                   \
-                 .align = (uint32_t)_Alignof(type)})
+#define IR_ARRAY(type, count)                       \
+    ((ir_layout){                                   \
+        .size = (uint32_t)((count) * sizeof(type)), \
+        .align = (uint32_t)_Alignof(type),          \
+    })
 
 /* The scratch bytes in use once `layout` is allocated with `used` bytes
  * already in use: the padding that aligns it, then its size. The region
@@ -744,8 +746,8 @@ ir_blk ir_succ(const ir_func *func, ir_blk blk, unsigned idx);
  *   uint16_t edge;
  *   IR_FOR_EACH_PRED(func, blk, edge) { ir_blk pred = func->edges[edge].from; }
  * Only stable once the block is sealed (no more edges will be added). */
-#define IR_FOR_EACH_PRED(func, blk, edge)                                      \
-    for ((edge) = (func)->blocks[(blk)].pred_head; (edge) != IR_NIL;           \
+#define IR_FOR_EACH_PRED(func, blk, edge)                            \
+    for ((edge) = (func)->blocks[(blk)].pred_head; (edge) != IR_NIL; \
          (edge) = (func)->edges[(edge)].next)
 
 /* predecessor `idx` of block `blk`, in pred-chain order */

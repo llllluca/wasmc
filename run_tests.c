@@ -67,7 +67,7 @@
 #include "wasmc/wasmc.h"
 
 #define STACK_SIZE (64u * 1024u) /* WAMR exec env stack              */
-#define MAX_VALS   16            /* params/results per call  */
+#define MAX_VALS 16 /* params/results per call  */
 
 /* ------------------------------------------------------------------ */
 /* Logging                                                            */
@@ -78,14 +78,14 @@ static struct {
     int files, files_bad; /* total only: files run, files not all passed */
 } stats, total;
 
-static const char *file_name;    /* .wast file being run, for messages */
+static const char *file_name; /* .wast file being run, for messages */
 static int color_out, color_err; /* stdout/stderr is a terminal */
-static int verbose;              /* -v: also print [SUCCESS] lines */
+static int verbose; /* -v: also print [SUCCESS] lines */
 
 enum { LOG_SUCCESS, LOG_FAILED, LOG_ERROR };
 
 #define COLOR_WHITE "\033[37m"
-#define COLOR_RED   "\033[31m"
+#define COLOR_RED "\033[31m"
 #define COLOR_GREEN "\033[32m"
 #define COLOR_RESET "\033[0m"
 
@@ -100,8 +100,8 @@ static void report(int kind, long line, const char *fmt, ...)
     __attribute__((format(printf, 3, 4)));
 static void report(int kind, long line, const char *fmt, ...)
 {
-    static const char *const tags[] = {"SUCCESS", "FAILED", "ERROR"};
-    static const char *const colors[] = {COLOR_WHITE, COLOR_RED, COLOR_RED};
+    static const char *const tags[] = { "SUCCESS", "FAILED", "ERROR" };
+    static const char *const colors[] = { COLOR_WHITE, COLOR_RED, COLOR_RED };
     FILE *f = kind == LOG_ERROR ? stderr : stdout;
     int color = kind == LOG_ERROR ? color_err : color_out;
 
@@ -140,12 +140,12 @@ static void report(int kind, long line, const char *fmt, ...)
     fprintf(f, "%s\n", color ? COLOR_RESET : "");
 }
 
-#define NAME_WIDTH                                                             \
+#define NAME_WIDTH \
     30 /* >= skip-stack-guard-page.wast (26) and the                           \
           TOTAL text "71 files, 0 not fully passed" */
 
 static int file_index, file_count; /* progress: file i of n */
-static int count_width;            /* digits of file_count */
+static int count_width; /* digits of file_count */
 
 /*
  * Prints one summary line on stdout, aligned with the report() lines:
@@ -304,9 +304,9 @@ static void json_free(json_doc_t *doc)
  */
 static int tok_skip(const json_doc_t *doc, int i)
 {
-    int n = doc->t[i].type == JSMN_OBJECT  ? 2 * doc->t[i].size
-            : doc->t[i].type == JSMN_ARRAY ? doc->t[i].size
-                                           : 0;
+    int n = doc->t[i].type == JSMN_OBJECT ? 2 * doc->t[i].size :
+            doc->t[i].type == JSMN_ARRAY  ? doc->t[i].size :
+                                            0;
     int j = i + 1;
     while (n--) {
         j = tok_skip(doc, j);
@@ -460,7 +460,7 @@ static size_t json_unescape(const char *s, char *out, size_t cap)
             out[n++] = '\f';
             break;
         case 'u': {
-            char hex[5] = {0};
+            char hex[5] = { 0 };
             memcpy(hex, s, 4);
             s += 4;
             uint32_t cp = (uint32_t)strtoul(hex, NULL, 16);
@@ -504,9 +504,9 @@ static char json_dir[512];
 
 /* The current module: compiled, loaded and instantiated once. */
 typedef struct {
-    int state;      /* CUR_xxx                                   */
+    int state; /* CUR_xxx                                   */
     char name[256]; /* $name of the module command, or ""        */
-    uint8_t *aot;   /* AOT file, alive as long as the module is  */
+    uint8_t *aot; /* AOT file, alive as long as the module is  */
     wasm_module_t module;
     wasm_module_inst_t inst;
     wasm_exec_env_t env;
@@ -553,7 +553,7 @@ static uint8_t *read_wasm(const char *filename, long line, uint32_t *len)
  * both outcomes are.
  */
 #define MAX_BLOCKS 4096
-#define AUX_SLACK  512u
+#define AUX_SLACK 512u
 
 typedef struct {
     void *ptr[MAX_BLOCKS];
@@ -714,14 +714,16 @@ static void *heap_out_grow(void *ctx, void *ptr, uint32_t old_size,
 static uint8_t *compile(const uint8_t *wasm, uint32_t len, uint32_t *aot_len,
                         char *err, size_t err_len)
 {
-    static const wasmc_allocator heap = {.work_alloc = heap_work_alloc,
-                                         .work_free = heap_work_free,
-                                         .work_grow = heap_work_grow,
-                                         .aux_alloc = heap_aux_alloc,
-                                         .aux_free = heap_aux_free,
-                                         .aux_grow = heap_aux_grow,
-                                         .out_grow = heap_out_grow,
-                                         .work_shrink = heap_work_shrink};
+    static const wasmc_allocator heap = {
+        .work_alloc = heap_work_alloc,
+        .work_free = heap_work_free,
+        .work_grow = heap_work_grow,
+        .aux_alloc = heap_aux_alloc,
+        .aux_free = heap_aux_free,
+        .aux_grow = heap_aux_grow,
+        .out_grow = heap_out_grow,
+        .work_shrink = heap_work_shrink,
+    };
     wasmc_result res;
     wasmc_err_t e = wasmc_compile(wasm, len, &heap, NULL, &res);
     if (work_blocks.count || aux_blocks.count) {
@@ -864,13 +866,13 @@ static uint64_t parse_value(const json_doc_t *doc, int v, wasm_valkind_t *kind,
 {
     const char *type = get_str_slot(doc, v, "type", 2);
     const char *value = get_str_slot(doc, v, "value", 3);
-    *kind = !strcmp(type, "i32")   ? WASM_I32
-            : !strcmp(type, "i64") ? WASM_I64
-            : !strcmp(type, "f32") ? WASM_F32
-                                   : WASM_F64;
-    *nan = !strcmp(value, "nan:canonical")    ? 1
-           : !strcmp(value, "nan:arithmetic") ? 2
-                                              : 0;
+    *kind = !strcmp(type, "i32") ? WASM_I32 :
+            !strcmp(type, "i64") ? WASM_I64 :
+            !strcmp(type, "f32") ? WASM_F32 :
+                                   WASM_F64;
+    *nan = !strcmp(value, "nan:canonical")  ? 1 :
+           !strcmp(value, "nan:arithmetic") ? 2 :
+                                              0;
     return strtoull(value, NULL, 10);
 }
 
@@ -896,11 +898,11 @@ static uint64_t val_bits(const wasm_val_t *v)
 
 static const char *kind_name(wasm_valkind_t k)
 {
-    return k == WASM_I32   ? "i32"
-           : k == WASM_I64 ? "i64"
-           : k == WASM_F32 ? "f32"
-           : k == WASM_F64 ? "f64"
-                           : "?";
+    return k == WASM_I32 ? "i32" :
+           k == WASM_I64 ? "i64" :
+           k == WASM_F32 ? "f32" :
+           k == WASM_F64 ? "f64" :
+                           "?";
 }
 
 /* Does the result match the expected JSON value (incl. the NaN rules)? */
@@ -1132,7 +1134,7 @@ static void cmd_action(const json_doc_t *doc, int cmd, long line,
 /* Runs one wast2json .json file. Returns 0 if it cannot be read. */
 static int run_file(const char *path)
 {
-    json_doc_t doc = {0};
+    json_doc_t doc = { 0 };
     memset(&stats, 0, sizeof stats);
     file_name = path;
     if (!json_load(path, &doc)) {

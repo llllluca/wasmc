@@ -41,9 +41,9 @@
 /* Format constants (WAMR-2.4.4)                                            */
 /* ------------------------------------------------------------------------ */
 
-#define AOT_MAGIC           "\0aot"
-#define AOT_MAGIC_SIZE      (sizeof AOT_MAGIC - 1)
-#define AOT_HEADER_SIZE     (AOT_MAGIC_SIZE + sizeof(uint32_t)) /* + version */
+#define AOT_MAGIC "\0aot"
+#define AOT_MAGIC_SIZE (sizeof AOT_MAGIC - 1)
+#define AOT_HEADER_SIZE (AOT_MAGIC_SIZE + sizeof(uint32_t)) /* + version */
 #define AOT_CURRENT_VERSION 5
 
 enum {
@@ -75,115 +75,115 @@ enum {
 #define BIN_TYPE_ELF64B 3
 #define BIN_TYPE_COFF32 4
 #define BIN_TYPE_COFF64 6
-#define BIN_TYPE_64BIT  0x2 /* set in the 64-bit bin types */
+#define BIN_TYPE_64BIT 0x2 /* set in the 64-bit bin types */
 
 /* target info section: field offsets and the arch string */
-#define TI_E_TYPE_OFF    4
+#define TI_E_TYPE_OFF 4
 #define TI_E_MACHINE_OFF 6
 #define TI_E_VERSION_OFF 8
-#define TI_RESERVED_OFF  24
-#define TI_ARCH_OFF      32
-#define TI_ARCH_LEN      16
+#define TI_RESERVED_OFF 24
+#define TI_ARCH_OFF 32
+#define TI_ARCH_LEN 16
 
 #define E_TYPE_REL 1
 #define E_TYPE_XIP 4
 
 /* e_machine values not in <elf.h> */
 #define EM_ARC_COMPACT2 195
-#define EM_WIN_I386     0x14c
-#define EM_WIN_X86_64   0x8664
+#define EM_WIN_I386 0x14c
+#define EM_WIN_X86_64 0x8664
 
 /* feature flags */
-#define FEATURE_SIMD_128BIT        (1u << 0)
-#define FEATURE_BULK_MEMORY        (1u << 1)
-#define FEATURE_MULTI_THREAD       (1u << 2)
-#define FEATURE_REF_TYPES          (1u << 3)
-#define FEATURE_GC                 (1u << 4)
+#define FEATURE_SIMD_128BIT (1u << 0)
+#define FEATURE_BULK_MEMORY (1u << 1)
+#define FEATURE_MULTI_THREAD (1u << 2)
+#define FEATURE_REF_TYPES (1u << 3)
+#define FEATURE_GC (1u << 4)
 #define FEATURE_EXCEPTION_HANDLING (1u << 5)
-#define FEATURE_TINY_STACK_FRAME   (1u << 6)
-#define FEATURE_MULTI_MEMORY       (1u << 7)
-#define FEATURE_DYNAMIC_LINKING    (1u << 8)
-#define FEATURE_COMPONENT_MODEL    (1u << 9)
-#define FEATURE_RELAXED_SIMD       (1u << 10)
-#define FEATURE_FLEXIBLE_VECTORS   (1u << 11)
+#define FEATURE_TINY_STACK_FRAME (1u << 6)
+#define FEATURE_MULTI_MEMORY (1u << 7)
+#define FEATURE_DYNAMIC_LINKING (1u << 8)
+#define FEATURE_COMPONENT_MODEL (1u << 9)
+#define FEATURE_RELAXED_SIMD (1u << 10)
+#define FEATURE_FLEXIBLE_VECTORS (1u << 11)
 #define FEATURE_FRAME_PER_FUNCTION (1u << 12)
-#define FEATURE_FRAME_NO_FUNC_IDX  (1u << 13)
+#define FEATURE_FRAME_NO_FUNC_IDX (1u << 13)
 
 /* init expression types */
-#define INIT_EXPR_NONE               0x00
-#define INIT_EXPR_I32_CONST          0x41
-#define INIT_EXPR_I64_CONST          0x42
-#define INIT_EXPR_F32_CONST          0x43
-#define INIT_EXPR_F64_CONST          0x44
-#define INIT_EXPR_V128_CONST         0xFD
-#define INIT_EXPR_GET_GLOBAL         0x23
-#define INIT_EXPR_I32_ADD            0x6A
-#define INIT_EXPR_I32_SUB            0x6B
-#define INIT_EXPR_I32_MUL            0x6C
-#define INIT_EXPR_I64_ADD            0x7C
-#define INIT_EXPR_I64_SUB            0x7D
-#define INIT_EXPR_I64_MUL            0x7E
-#define INIT_EXPR_REFNULL_CONST      0xD0
-#define INIT_EXPR_FUNCREF_CONST      0xD2
-#define INIT_EXPR_STRUCT_NEW         0xD3
+#define INIT_EXPR_NONE 0x00
+#define INIT_EXPR_I32_CONST 0x41
+#define INIT_EXPR_I64_CONST 0x42
+#define INIT_EXPR_F32_CONST 0x43
+#define INIT_EXPR_F64_CONST 0x44
+#define INIT_EXPR_V128_CONST 0xFD
+#define INIT_EXPR_GET_GLOBAL 0x23
+#define INIT_EXPR_I32_ADD 0x6A
+#define INIT_EXPR_I32_SUB 0x6B
+#define INIT_EXPR_I32_MUL 0x6C
+#define INIT_EXPR_I64_ADD 0x7C
+#define INIT_EXPR_I64_SUB 0x7D
+#define INIT_EXPR_I64_MUL 0x7E
+#define INIT_EXPR_REFNULL_CONST 0xD0
+#define INIT_EXPR_FUNCREF_CONST 0xD2
+#define INIT_EXPR_STRUCT_NEW 0xD3
 #define INIT_EXPR_STRUCT_NEW_DEFAULT 0xD4
-#define INIT_EXPR_ARRAY_NEW          0xD5
-#define INIT_EXPR_ARRAY_NEW_DEFAULT  0xD6
-#define INIT_EXPR_ARRAY_NEW_FIXED    0xD7
-#define INIT_EXPR_I31_NEW            0xD8
+#define INIT_EXPR_ARRAY_NEW 0xD5
+#define INIT_EXPR_ARRAY_NEW_DEFAULT 0xD6
+#define INIT_EXPR_ARRAY_NEW_FIXED 0xD7
+#define INIT_EXPR_I31_NEW 0xD8
 
 /* GC type kinds (type_flag) */
-#define WASM_TYPE_FUNC   0
+#define WASM_TYPE_FUNC 0
 #define WASM_TYPE_STRUCT 1
-#define WASM_TYPE_ARRAY  2
+#define WASM_TYPE_ARRAY 2
 
 /* value types needing a heap type (GC "multi byte" types) */
 #define REF_TYPE_HT_NON_NULLABLE 0x64
-#define REF_TYPE_HT_NULLABLE     0x63
+#define REF_TYPE_HT_NULLABLE 0x63
 
 /* value types (WASM binary codes) */
-#define VALTYPE_I32       0x7F
-#define VALTYPE_I64       0x7E
-#define VALTYPE_F32       0x7D
-#define VALTYPE_F64       0x7C
-#define VALTYPE_V128      0x7B
-#define VALTYPE_FUNCREF   0x70
+#define VALTYPE_I32 0x7F
+#define VALTYPE_I64 0x7E
+#define VALTYPE_F32 0x7D
+#define VALTYPE_F64 0x7C
+#define VALTYPE_V128 0x7B
+#define VALTYPE_FUNCREF 0x70
 #define VALTYPE_EXTERNREF 0x6F
-#define V128_SIZE         16
+#define V128_SIZE 16
 
 /* memory and table flags */
-#define MEM_FLAG_HAS_MAX   0x1
-#define MEM_FLAG_SHARED    0x2
-#define MEM_FLAG_MEMORY64  0x4
+#define MEM_FLAG_HAS_MAX 0x1
+#define MEM_FLAG_SHARED 0x2
+#define MEM_FLAG_MEMORY64 0x4
 #define TABLE_FLAG_HAS_MAX 0x1
 #define TABLE_FLAG_TABLE64 0x4
 
 /* elem segment modes */
-#define ELEM_MODE_PASSIVE     0x1
+#define ELEM_MODE_PASSIVE 0x1
 #define ELEM_MODE_DECLARATIVE 0x3
 
 /* smallest encoded size of each kind of entry, in bytes: rd_count() rejects
  * counts that cannot fit in the rest of the section */
-#define MIN_SIZE_TYPE          6
+#define MIN_SIZE_TYPE 6
 #define MIN_SIZE_IMPORT_GLOBAL 6
-#define MIN_SIZE_GLOBAL        8
-#define MIN_SIZE_IMPORT_FUNC   6
-#define MIN_SIZE_MEMORY        16
-#define MIN_SIZE_DATA_SEGMENT  16
-#define MIN_SIZE_TABLE         12
-#define MIN_SIZE_ELEM_SEGMENT  28
-#define MIN_SIZE_OBJECT_DATA   6
-#define MIN_SIZE_EXPORT        8
-#define MIN_SIZE_RELOC_GROUP   8
-#define MIN_SIZE_RELOC32       16
-#define MIN_SIZE_RELOC64       24
-#define MIN_SIZE_FUNC_NAME     6
+#define MIN_SIZE_GLOBAL 8
+#define MIN_SIZE_IMPORT_FUNC 6
+#define MIN_SIZE_MEMORY 16
+#define MIN_SIZE_DATA_SEGMENT 16
+#define MIN_SIZE_TABLE 12
+#define MIN_SIZE_ELEM_SEGMENT 28
+#define MIN_SIZE_OBJECT_DATA 6
+#define MIN_SIZE_EXPORT 8
+#define MIN_SIZE_RELOC_GROUP 8
+#define MIN_SIZE_RELOC32 16
+#define MIN_SIZE_RELOC64 24
+#define MIN_SIZE_FUNC_NAME 6
 
 /* deepest nesting of extended constant expressions */
 #define MAX_INIT_EXPR_DEPTH 64
 
 /* longest data and string literal prefix printed */
-#define QUOTE_DATA_MAX   48
+#define QUOTE_DATA_MAX 48
 #define QUOTE_STRING_MAX 64
 
 /* name of the symbol of AOT function N: "aot_func#N" */
@@ -251,14 +251,14 @@ static void *xcalloc(size_t n, size_t size)
 
 typedef struct {
     const uint8_t *base; /* whole file */
-    size_t off;          /* current position */
-    size_t end;          /* end of the current region */
-    bool failed;         /* sticky: a read ran out of bounds */
+    size_t off; /* current position */
+    size_t end; /* end of the current region */
+    bool failed; /* sticky: a read ran out of bounds */
 } rd_t;
 
 static rd_t rd_sub(const uint8_t *base, size_t start, size_t end)
 {
-    rd_t reader = {base, start, end, false};
+    rd_t reader = { base, start, end, false };
     return reader;
 }
 
@@ -439,11 +439,11 @@ typedef struct {
 typedef struct {
     uint16_t kind; /* WASM_TYPE_* */
     uint16_t param_count, result_count;
-    const uint8_t *types;  /* param types then result types (into the file) */
-    uint16_t field_count;  /* struct */
+    const uint8_t *types; /* param types then result types (into the file) */
+    uint16_t field_count; /* struct */
     const uint8_t *fields; /* struct: (flags, type) pairs */
-    uint8_t elem_type;     /* array */
-    int32_t same_as;       /* GC equivalence type, -1 if none */
+    uint8_t elem_type; /* array */
+    int32_t same_as; /* GC equivalence type, -1 if none */
 } type_t;
 
 typedef struct {
@@ -648,30 +648,30 @@ static const struct {
     uint8_t code;
     uint8_t size;
 } valtypes[] = {
-    {"i32", VALTYPE_I32, 4},
-    {"i64", VALTYPE_I64, 8},
-    {"f32", VALTYPE_F32, 4},
-    {"f64", VALTYPE_F64, 8},
-    {"v128", VALTYPE_V128, V128_SIZE},
-    {"i8", 0x78, 1}, /* packed types of GC struct fields and arrays */
-    {"i16", 0x77, 2},
-    {"nullfuncref", 0x73, 0},
-    {"nullexternref", 0x72, 0},
-    {"nullref", 0x71, 0},
-    {"funcref", VALTYPE_FUNCREF, 0},
-    {"externref", VALTYPE_EXTERNREF, 0},
-    {"anyref", 0x6E, 0},
-    {"eqref", 0x6D, 0},
-    {"i31ref", 0x6C, 0},
-    {"structref", 0x6B, 0},
-    {"arrayref", 0x6A, 0},
-    {"stringref", 0x67, 0},
-    {"stringview_wtf8", 0x66, 0},
-    {"(ref ht)", REF_TYPE_HT_NON_NULLABLE, 0},
-    {"(ref null ht)", REF_TYPE_HT_NULLABLE, 0},
-    {"stringview_wtf16", 0x62, 0},
-    {"stringview_iter", 0x61, 0},
-    {"void", 0x40, 0},
+    { "i32", VALTYPE_I32, 4 },
+    { "i64", VALTYPE_I64, 8 },
+    { "f32", VALTYPE_F32, 4 },
+    { "f64", VALTYPE_F64, 8 },
+    { "v128", VALTYPE_V128, V128_SIZE },
+    { "i8", 0x78, 1 }, /* packed types of GC struct fields and arrays */
+    { "i16", 0x77, 2 },
+    { "nullfuncref", 0x73, 0 },
+    { "nullexternref", 0x72, 0 },
+    { "nullref", 0x71, 0 },
+    { "funcref", VALTYPE_FUNCREF, 0 },
+    { "externref", VALTYPE_EXTERNREF, 0 },
+    { "anyref", 0x6E, 0 },
+    { "eqref", 0x6D, 0 },
+    { "i31ref", 0x6C, 0 },
+    { "structref", 0x6B, 0 },
+    { "arrayref", 0x6A, 0 },
+    { "stringref", 0x67, 0 },
+    { "stringview_wtf8", 0x66, 0 },
+    { "(ref ht)", REF_TYPE_HT_NON_NULLABLE, 0 },
+    { "(ref null ht)", REF_TYPE_HT_NULLABLE, 0 },
+    { "stringview_wtf16", 0x62, 0 },
+    { "stringview_iter", 0x61, 0 },
+    { "void", 0x40, 0 },
 };
 
 #define ARRAY_LEN(arr) (sizeof(arr) / sizeof((arr)[0]))
@@ -759,127 +759,127 @@ typedef struct {
 } reloc_name_t;
 
 static const reloc_name_t reloc_x86_64[] = {
-    {0, "R_X86_64_NONE"},
-    {1, "R_X86_64_64"},
-    {2, "R_X86_64_PC32"},
-    {3, "R_X86_64_GOT32"},
-    {4, "R_X86_64_PLT32"},
-    {9, "R_X86_64_GOTPCREL"},
-    {10, "R_X86_64_32"},
-    {11, "R_X86_64_32S"},
-    {24, "R_X86_64_PC64"},
-    {41, "R_X86_64_GOTPCRELX"},
-    {42, "R_X86_64_REX_GOTPCRELX"},
-    {0, NULL},
+    { 0, "R_X86_64_NONE" },
+    { 1, "R_X86_64_64" },
+    { 2, "R_X86_64_PC32" },
+    { 3, "R_X86_64_GOT32" },
+    { 4, "R_X86_64_PLT32" },
+    { 9, "R_X86_64_GOTPCREL" },
+    { 10, "R_X86_64_32" },
+    { 11, "R_X86_64_32S" },
+    { 24, "R_X86_64_PC64" },
+    { 41, "R_X86_64_GOTPCRELX" },
+    { 42, "R_X86_64_REX_GOTPCRELX" },
+    { 0, NULL },
 };
 static const reloc_name_t reloc_coff_amd64[] = {
-    {1, "IMAGE_REL_AMD64_ADDR64"},
-    {2, "IMAGE_REL_AMD64_ADDR32"},
-    {3, "IMAGE_REL_AMD64_ADDR32NB"},
-    {4, "IMAGE_REL_AMD64_REL32"},
-    {0, NULL},
+    { 1, "IMAGE_REL_AMD64_ADDR64" },
+    { 2, "IMAGE_REL_AMD64_ADDR32" },
+    { 3, "IMAGE_REL_AMD64_ADDR32NB" },
+    { 4, "IMAGE_REL_AMD64_REL32" },
+    { 0, NULL },
 };
 static const reloc_name_t reloc_386[] = {
-    {1, "R_386_32"},    {2, "R_386_PC32"},       {3, "R_386_GOT32"},
-    {4, "R_386_PLT32"}, {24, "R_386_TLS_GD_32"}, {0, NULL},
+    { 1, "R_386_32" },    { 2, "R_386_PC32" },       { 3, "R_386_GOT32" },
+    { 4, "R_386_PLT32" }, { 24, "R_386_TLS_GD_32" }, { 0, NULL },
 };
 static const reloc_name_t reloc_coff_i386[] = {
-    {6, "IMAGE_REL_I386_DIR32"},
-    {7, "IMAGE_REL_I386_DIR32NB"},
-    {20, "IMAGE_REL_I386_REL32"},
-    {0, NULL},
+    { 6, "IMAGE_REL_I386_DIR32" },
+    { 7, "IMAGE_REL_I386_DIR32NB" },
+    { 20, "IMAGE_REL_I386_REL32" },
+    { 0, NULL },
 };
 static const reloc_name_t reloc_arm[] = {
-    {2, "R_ARM_ABS32"},          {10, "R_ARM_THM_CALL"},
-    {28, "R_ARM_CALL"},          {29, "R_ARM_JUMP24"},
-    {30, "R_ARM_THM_JUMP24"},    {43, "R_ARM_MOVW_ABS_NC"},
-    {44, "R_ARM_MOVT_ABS"},      {47, "R_ARM_THM_MOVW_ABS_NC"},
-    {48, "R_ARM_THM_MOVT_ABS"},  {49, "R_ARM_THM_MOVW_PREL_NC"},
-    {50, "R_ARM_THM_MOVT_PREL"}, {0, NULL},
+    { 2, "R_ARM_ABS32" },          { 10, "R_ARM_THM_CALL" },
+    { 28, "R_ARM_CALL" },          { 29, "R_ARM_JUMP24" },
+    { 30, "R_ARM_THM_JUMP24" },    { 43, "R_ARM_MOVW_ABS_NC" },
+    { 44, "R_ARM_MOVT_ABS" },      { 47, "R_ARM_THM_MOVW_ABS_NC" },
+    { 48, "R_ARM_THM_MOVT_ABS" },  { 49, "R_ARM_THM_MOVW_PREL_NC" },
+    { 50, "R_ARM_THM_MOVT_PREL" }, { 0, NULL },
 };
 static const reloc_name_t reloc_aarch64[] = {
-    {257, "R_AARCH64_ABS64"},
-    {258, "R_AARCH64_ABS32"},
-    {263, "R_AARCH64_MOVW_UABS_G0"},
-    {264, "R_AARCH64_MOVW_UABS_G0_NC"},
-    {265, "R_AARCH64_MOVW_UABS_G1"},
-    {266, "R_AARCH64_MOVW_UABS_G1_NC"},
-    {267, "R_AARCH64_MOVW_UABS_G2"},
-    {268, "R_AARCH64_MOVW_UABS_G2_NC"},
-    {269, "R_AARCH64_MOVW_UABS_G3"},
-    {270, "R_AARCH64_MOVW_SABS_G0"},
-    {271, "R_AARCH64_MOVW_SABS_G1"},
-    {272, "R_AARCH64_MOVW_SABS_G2"},
-    {273, "R_AARCH64_LD_PREL_LO19"},
-    {274, "R_AARCH64_ADR_PREL_LO21"},
-    {275, "R_AARCH64_ADR_PREL_PG_HI21"},
-    {276, "R_AARCH64_ADR_PREL_PG_HI21_NC"},
-    {277, "R_AARCH64_ADD_ABS_LO12_NC"},
-    {278, "R_AARCH64_LDST8_ABS_LO12_NC"},
-    {282, "R_AARCH64_JUMP26"},
-    {283, "R_AARCH64_CALL26"},
-    {284, "R_AARCH64_LDST16_ABS_LO12_NC"},
-    {285, "R_AARCH64_LDST32_ABS_LO12_NC"},
-    {286, "R_AARCH64_LDST64_ABS_LO12_NC"},
-    {299, "R_AARCH64_LDST128_ABS_LO12_NC"},
-    {0, NULL},
+    { 257, "R_AARCH64_ABS64" },
+    { 258, "R_AARCH64_ABS32" },
+    { 263, "R_AARCH64_MOVW_UABS_G0" },
+    { 264, "R_AARCH64_MOVW_UABS_G0_NC" },
+    { 265, "R_AARCH64_MOVW_UABS_G1" },
+    { 266, "R_AARCH64_MOVW_UABS_G1_NC" },
+    { 267, "R_AARCH64_MOVW_UABS_G2" },
+    { 268, "R_AARCH64_MOVW_UABS_G2_NC" },
+    { 269, "R_AARCH64_MOVW_UABS_G3" },
+    { 270, "R_AARCH64_MOVW_SABS_G0" },
+    { 271, "R_AARCH64_MOVW_SABS_G1" },
+    { 272, "R_AARCH64_MOVW_SABS_G2" },
+    { 273, "R_AARCH64_LD_PREL_LO19" },
+    { 274, "R_AARCH64_ADR_PREL_LO21" },
+    { 275, "R_AARCH64_ADR_PREL_PG_HI21" },
+    { 276, "R_AARCH64_ADR_PREL_PG_HI21_NC" },
+    { 277, "R_AARCH64_ADD_ABS_LO12_NC" },
+    { 278, "R_AARCH64_LDST8_ABS_LO12_NC" },
+    { 282, "R_AARCH64_JUMP26" },
+    { 283, "R_AARCH64_CALL26" },
+    { 284, "R_AARCH64_LDST16_ABS_LO12_NC" },
+    { 285, "R_AARCH64_LDST32_ABS_LO12_NC" },
+    { 286, "R_AARCH64_LDST64_ABS_LO12_NC" },
+    { 299, "R_AARCH64_LDST128_ABS_LO12_NC" },
+    { 0, NULL },
 };
 static const reloc_name_t reloc_mips[] = {
-    {2, "R_MIPS_32"},   {4, "R_MIPS_26"}, {5, "R_MIPS_HI16"},
-    {6, "R_MIPS_LO16"}, {0, NULL},
+    { 2, "R_MIPS_32" },   { 4, "R_MIPS_26" }, { 5, "R_MIPS_HI16" },
+    { 6, "R_MIPS_LO16" }, { 0, NULL },
 };
 static const reloc_name_t reloc_xtensa[] = {
-    {1, "R_XTENSA_32"},
-    {20, "R_XTENSA_SLOT0_OP"},
-    {0, NULL},
+    { 1, "R_XTENSA_32" },
+    { 20, "R_XTENSA_SLOT0_OP" },
+    { 0, NULL },
 };
 static const reloc_name_t reloc_riscv[] = {
-    {1, "R_RISCV_32"},
-    {2, "R_RISCV_64"},
-    {16, "R_RISCV_BRANCH"},
-    {17, "R_RISCV_JAL"},
-    {18, "R_RISCV_CALL"},
-    {19, "R_RISCV_CALL_PLT"},
-    {20, "R_RISCV_GOT_HI20"},
-    {23, "R_RISCV_PCREL_HI20"},
-    {24, "R_RISCV_PCREL_LO12_I"},
-    {25, "R_RISCV_PCREL_LO12_S"},
-    {26, "R_RISCV_HI20"},
-    {27, "R_RISCV_LO12_I"},
-    {28, "R_RISCV_LO12_S"},
-    {43, "R_RISCV_ALIGN"},
-    {44, "R_RISCV_RVC_BRANCH"},
-    {45, "R_RISCV_RVC_JUMP"},
-    {51, "R_RISCV_RELAX"},
-    {0, NULL},
+    { 1, "R_RISCV_32" },
+    { 2, "R_RISCV_64" },
+    { 16, "R_RISCV_BRANCH" },
+    { 17, "R_RISCV_JAL" },
+    { 18, "R_RISCV_CALL" },
+    { 19, "R_RISCV_CALL_PLT" },
+    { 20, "R_RISCV_GOT_HI20" },
+    { 23, "R_RISCV_PCREL_HI20" },
+    { 24, "R_RISCV_PCREL_LO12_I" },
+    { 25, "R_RISCV_PCREL_LO12_S" },
+    { 26, "R_RISCV_HI20" },
+    { 27, "R_RISCV_LO12_I" },
+    { 28, "R_RISCV_LO12_S" },
+    { 43, "R_RISCV_ALIGN" },
+    { 44, "R_RISCV_RVC_BRANCH" },
+    { 45, "R_RISCV_RVC_JUMP" },
+    { 51, "R_RISCV_RELAX" },
+    { 0, NULL },
 };
 static const reloc_name_t reloc_arc[] = {
-    {4, "R_ARC_32"},
-    {14, "R_ARC_S21H_PCREL"},
-    {15, "R_ARC_S21W_PCREL"},
-    {16, "R_ARC_S25H_PCREL"},
-    {17, "R_ARC_S25W_PCREL"},
-    {27, "R_ARC_32_ME"},
-    {0, NULL},
+    { 4, "R_ARC_32" },
+    { 14, "R_ARC_S21H_PCREL" },
+    { 15, "R_ARC_S21W_PCREL" },
+    { 16, "R_ARC_S25H_PCREL" },
+    { 17, "R_ARC_S25W_PCREL" },
+    { 27, "R_ARC_32_ME" },
+    { 0, NULL },
 };
 
 /* relocation types the WAMR-2.4.4 runtime can apply, per architecture */
-static const uint32_t supp_x86_64[] = {1, 2, 4, 9, 10, 11, 24, UINT32_MAX};
-static const uint32_t supp_coff_amd64[] = {1, 2, 4, UINT32_MAX};
-static const uint32_t supp_386[] = {1, 2, 4, 24, UINT32_MAX};
-static const uint32_t supp_coff_i386[] = {6, 20, UINT32_MAX};
-static const uint32_t supp_arm[] = {2, 28, 29, 43, 44, UINT32_MAX};
-static const uint32_t supp_thumb[] = {2, 10, 30, 47, 48, 49, 50, UINT32_MAX};
-static const uint32_t supp_aarch64[] = {263, 264, 265, 266, 267, 268,
-                                        269, 275, 276, 277, 278, 282,
-                                        283, 284, 285, 286, 299, UINT32_MAX};
-static const uint32_t supp_mips[] = {2, 4, UINT32_MAX};
-static const uint32_t supp_xtensa[] = {1, 20, UINT32_MAX};
-static const uint32_t supp_riscv32[] = {1,  18, 19, 23, 24,
-                                        25, 26, 27, 28, UINT32_MAX};
-static const uint32_t supp_riscv64[] = {1,  2,  18, 19, 23,        24,
-                                        25, 26, 27, 28, UINT32_MAX};
-static const uint32_t supp_arc[] = {4, 16, 17, 27, UINT32_MAX};
+static const uint32_t supp_x86_64[] = { 1, 2, 4, 9, 10, 11, 24, UINT32_MAX };
+static const uint32_t supp_coff_amd64[] = { 1, 2, 4, UINT32_MAX };
+static const uint32_t supp_386[] = { 1, 2, 4, 24, UINT32_MAX };
+static const uint32_t supp_coff_i386[] = { 6, 20, UINT32_MAX };
+static const uint32_t supp_arm[] = { 2, 28, 29, 43, 44, UINT32_MAX };
+static const uint32_t supp_thumb[] = { 2, 10, 30, 47, 48, 49, 50, UINT32_MAX };
+static const uint32_t supp_aarch64[] = { 263, 264, 265, 266, 267, 268,
+                                         269, 275, 276, 277, 278, 282,
+                                         283, 284, 285, 286, 299, UINT32_MAX };
+static const uint32_t supp_mips[] = { 2, 4, UINT32_MAX };
+static const uint32_t supp_xtensa[] = { 1, 20, UINT32_MAX };
+static const uint32_t supp_riscv32[] = { 1,  18, 19, 23, 24,
+                                         25, 26, 27, 28, UINT32_MAX };
+static const uint32_t supp_riscv64[] = { 1,  2,  18, 19, 23,        24,
+                                         25, 26, 27, 28, UINT32_MAX };
+static const uint32_t supp_arc[] = { 4, 16, 17, 27, UINT32_MAX };
 
 static bool arch_is_thumb(void)
 {
@@ -1047,10 +1047,10 @@ static void check_target_info(const target_t *target, size_t start)
     }
     const char *want = e_machine_arch(target->e_machine);
     if (want && strncmp(target->arch, want, strlen(want)) != 0) {
-        error_at(
-            start + TI_ARCH_OFF,
-            "arch \"%s\" does not start with \"%s\" as e_machine %u requires",
-            target->arch, want, target->e_machine);
+        error_at(start + TI_ARCH_OFF,
+                 "arch \"%s\" does not start with \"%s\" as e_machine %u "
+                 "requires",
+                 target->arch, want, target->e_machine);
     }
     if (!want && target->e_machine != EM_ARM &&
         target->e_machine != EM_AARCH64) {
@@ -1064,7 +1064,7 @@ static void check_target_info(const target_t *target, size_t start)
 
 static void print_riscv_flags(uint32_t e_flags)
 {
-    static const char *fabi[] = {"soft", "single", "double", "quad"};
+    static const char *fabi[] = { "soft", "single", "double", "quad" };
     unsigned float_abi = (e_flags & EF_RISCV_FLOAT_ABI) >> 1;
     printf("  (%sfloat-abi=%s%s%s)", e_flags & EF_RISCV_RVC ? "RVC, " : "",
            fabi[float_abi], e_flags & EF_RISCV_RVE ? ", RVE" : "",
@@ -2069,8 +2069,8 @@ static void parse_text(const section_t *sec, bool show)
 static void read_func_offsets(rd_t *reader, uint32_t count)
 {
     for (uint32_t i = 0; i < count && !reader->failed; i++) {
-        uint64_t off = aot.is64 ? rd_u64(reader, "text offset")
-                                : rd_u32(reader, "text offset");
+        uint64_t off = aot.is64 ? rd_u64(reader, "text offset") :
+                                  rd_u32(reader, "text offset");
         if (!g_print) {
             aot.func_offsets[i] = off;
         }
@@ -2169,11 +2169,10 @@ static void parse_function(const section_t *sec, bool show)
     if (g_print && show) {
         print_func_table(&reader, count);
     }
-    print_if(
-        show,
-        "  (locals = max_local_cell_num = param cells + local cells; stack = "
-        "max_stack_cell_num;"
-        " 1 cell = 4 bytes)\n");
+    print_if(show, "  (locals = max_local_cell_num = param cells + local "
+                   "cells; stack = "
+                   "max_stack_cell_num;"
+                   " 1 cell = 4 bytes)\n");
     for (uint32_t i = 0; i < 2 * count && !reader.failed; i++) {
         rd_u32(&reader, "cell count");
     }
@@ -2256,8 +2255,8 @@ static void parse_export(const section_t *sec, bool show)
 
 static const char *symbol_name(uint32_t idx)
 {
-    return idx < aot.symbol_count && aot.symbols ? aot.symbols[idx]
-                                                 : "<bad symbol index>";
+    return idx < aot.symbol_count && aot.symbols ? aot.symbols[idx] :
+                                                   "<bad symbol index>";
 }
 
 /* What the WAMR runtime resolves a relocation symbol to. */
@@ -2298,7 +2297,7 @@ static bool is_text_group(const char *group)
 /* the symbol table of the relocation section */
 typedef struct {
     uint32_t nsym;
-    uint32_t total;    /* bytes of strings */
+    uint32_t total; /* bytes of strings */
     size_t offsets_at; /* nsym u32 string offsets */
     size_t strings_at; /* the strings */
 } symtab_t;
@@ -2381,11 +2380,11 @@ typedef struct {
 static reloc_t read_reloc(rd_t *reader)
 {
     reloc_t rel;
-    rel.off = aot.is64 ? rd_u64(reader, "relocation offset")
-                       : rd_u32(reader, "relocation offset");
-    rel.addend = aot.is64
-                     ? (int64_t)rd_u64(reader, "relocation addend")
-                     : (int64_t)(int32_t)rd_u32(reader, "relocation addend");
+    rel.off = aot.is64 ? rd_u64(reader, "relocation offset") :
+                         rd_u32(reader, "relocation offset");
+    rel.addend = aot.is64 ?
+                     (int64_t)rd_u64(reader, "relocation addend") :
+                     (int64_t)(int32_t)rd_u32(reader, "relocation addend");
     rel.type = rd_u32(reader, "relocation type");
     rel.sym = rd_u32(reader, "relocation symbol index");
     return rel;
@@ -2429,9 +2428,9 @@ static bool parse_reloc(rd_t *reader, bool show, const reloc_group_t *group,
                 rel.type, tname);
     }
     if (group->text && aot.have_text) {
-        uint64_t limit = strcmp(group->name, ".rela.literal") == 0
-                             ? aot.literal_size
-                             : aot.code_size;
+        uint64_t limit = strcmp(group->name, ".rela.literal") == 0 ?
+                             aot.literal_size :
+                             aot.code_size;
         if (rel.off >= limit) {
             error_at(reader->off,
                      "relocation offset 0x%" PRIx64
@@ -2449,9 +2448,9 @@ static void parse_reloc_group(rd_t *reader, bool show, uint32_t gidx,
                               const symtab_t *tab)
 {
     uint32_t name_idx = rd_u32(reader, "group name index");
-    uint32_t count =
-        rd_count(reader, aot.is64 ? MIN_SIZE_RELOC64 : MIN_SIZE_RELOC32,
-                 "relocation count");
+    uint32_t count = rd_count(reader,
+                              aot.is64 ? MIN_SIZE_RELOC64 : MIN_SIZE_RELOC32,
+                              "relocation count");
     reloc_group_t group;
     group.name = symbol_name(name_idx);
     group.text = is_text_group(group.name);
@@ -2673,10 +2672,10 @@ static void parse_custom(const section_t *sec, bool show)
         custom_native_symbols(&reader, sec, show);
         break;
     case CUSTOM_ACCESS_CONTROL:
-        print_if(
-            show,
-            "  access control (reserved, ignored by the loader): %zu byte(s)\n",
-            sec->end - reader.off);
+        print_if(show,
+                 "  access control (reserved, ignored by the loader): %zu "
+                 "byte(s)\n",
+                 sec->end - reader.off);
         break;
     case CUSTOM_NAME:
         custom_name(&reader, show);
@@ -2831,7 +2830,7 @@ static void put_symbols(buf_t *symtab, buf_t *strtab)
             b_u16(symtab, ELF_SEC_TEXT);
             b_u64(symtab, aot.func_offsets[i]);
             b_u64(symtab, 0); /* st_size */
-        } else {              /* Elf32_Sym */
+        } else { /* Elf32_Sym */
             b_u32(symtab, name_off);
             b_u32(symtab, (uint32_t)aot.func_offsets[i]);
             b_u32(symtab, 0); /* st_size */
@@ -2875,11 +2874,11 @@ static size_t put_elf_header(buf_t *elf)
 static bool write_elf(const char *path)
 {
     enum { TEXT_FILE_ALIGN = 16, TABLE_FILE_ALIGN = 8 };
-    buf_t strtab = {0};
-    buf_t symtab = {0};
-    buf_t shstr = {0};
-    buf_t elf = {0};
-    elf_shdr_t shdrs[ELF_SEC_COUNT] = {{0}};
+    buf_t strtab = { 0 };
+    buf_t symtab = { 0 };
+    buf_t shstr = { 0 };
+    buf_t elf = { 0 };
+    elf_shdr_t shdrs[ELF_SEC_COUNT] = { { 0 } };
     FILE *file;
     bool good;
 
@@ -3225,54 +3224,57 @@ static uint8_t *read_file(const char *path, size_t *size)
 
 static void usage(FILE *stream)
 {
-    fprintf(
-        stream,
-        "Usage: readaot [options] file.aot\n"
-        "Display and validate the contents of a WAMR (AOT format version 5) "
-        "file.\n\n"
-        "  -a, --all           show everything (default when no section is "
-        "selected)\n"
-        "  -S, --sections      show the section table\n"
-        "  -h, --target-info   show the target info section\n"
-        "  -i, --init-data     show the init data section\n"
-        "  -t, --text          show the text section (literal, code, function "
-        "map)\n"
-        "  -f, --function      show the function section\n"
-        "  -e, --export        show the export section\n"
-        "  -r, --relocation    show the relocation section\n"
-        "  -c, --custom        show the custom sections\n"
-        "  -x, --hexdump       also hex dump the raw bytes of the shown "
-        "sections\n"
-        "  -d, --disassemble   disassemble the code with $OBJDUMP (default "
-        "llvm-objdump)\n"
-        "                      plus $OBJDUMP_ARGS, through a temporary ELF "
-        "object\n"
-        "      --elf=FILE      write the code as an ELF object with function "
-        "symbols\n"
-        "  -q, --quiet         only validate: print diagnostics, no contents\n"
-        "  -H, --help          show this help\n\n"
-        "Exit status: 0 valid, 1 errors found, 2 usage or I/O error.\n");
+    fprintf(stream,
+            "Usage: readaot [options] file.aot\n"
+            "Display and validate the contents of a WAMR (AOT format version "
+            "5) "
+            "file.\n\n"
+            "  -a, --all           show everything (default when no section is "
+            "selected)\n"
+            "  -S, --sections      show the section table\n"
+            "  -h, --target-info   show the target info section\n"
+            "  -i, --init-data     show the init data section\n"
+            "  -t, --text          show the text section (literal, code, "
+            "function "
+            "map)\n"
+            "  -f, --function      show the function section\n"
+            "  -e, --export        show the export section\n"
+            "  -r, --relocation    show the relocation section\n"
+            "  -c, --custom        show the custom sections\n"
+            "  -x, --hexdump       also hex dump the raw bytes of the shown "
+            "sections\n"
+            "  -d, --disassemble   disassemble the code with $OBJDUMP (default "
+            "llvm-objdump)\n"
+            "                      plus $OBJDUMP_ARGS, through a temporary ELF "
+            "object\n"
+            "      --elf=FILE      write the code as an ELF object with "
+            "function "
+            "symbols\n"
+            "  -q, --quiet         only validate: print diagnostics, no "
+            "contents\n"
+            "  -H, --help          show this help\n\n"
+            "Exit status: 0 valid, 1 errors found, 2 usage or I/O error.\n");
 }
 
 /* Sets `opt` from the command line: -1 to go on, else the exit status. */
 static int parse_options(int argc, char **argv)
 {
     static const struct option longopts[] = {
-        {"all", no_argument, NULL, 'a'},
-        {"sections", no_argument, NULL, 'S'},
-        {"target-info", no_argument, NULL, 'h'},
-        {"init-data", no_argument, NULL, 'i'},
-        {"text", no_argument, NULL, 't'},
-        {"function", no_argument, NULL, 'f'},
-        {"export", no_argument, NULL, 'e'},
-        {"relocation", no_argument, NULL, 'r'},
-        {"custom", no_argument, NULL, 'c'},
-        {"hexdump", no_argument, NULL, 'x'},
-        {"disassemble", no_argument, NULL, 'd'},
-        {"elf", required_argument, NULL, 'E'},
-        {"quiet", no_argument, NULL, 'q'},
-        {"help", no_argument, NULL, 'H'},
-        {NULL, 0, NULL, 0},
+        { "all", no_argument, NULL, 'a' },
+        { "sections", no_argument, NULL, 'S' },
+        { "target-info", no_argument, NULL, 'h' },
+        { "init-data", no_argument, NULL, 'i' },
+        { "text", no_argument, NULL, 't' },
+        { "function", no_argument, NULL, 'f' },
+        { "export", no_argument, NULL, 'e' },
+        { "relocation", no_argument, NULL, 'r' },
+        { "custom", no_argument, NULL, 'c' },
+        { "hexdump", no_argument, NULL, 'x' },
+        { "disassemble", no_argument, NULL, 'd' },
+        { "elf", required_argument, NULL, 'E' },
+        { "quiet", no_argument, NULL, 'q' },
+        { "help", no_argument, NULL, 'H' },
+        { NULL, 0, NULL, 0 },
     };
     bool any = false;
     bool all = false;

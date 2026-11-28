@@ -43,8 +43,8 @@ typedef struct {
     /* allocatable registers, in order of preference */
     const uint8_t *callee; /* preserved across calls */
     unsigned ncallee;
-    const uint8_t
-        *caller; /* clobbered by calls: only for values not live across one */
+    const uint8_t *caller; /* clobbered by calls: only for values not live
+                              across one */
     unsigned ncaller;
     /* does instruction `ref` clobber the caller-saved registers? A value is
      * "live across" it when it is defined before and still used at or after
@@ -64,12 +64,12 @@ typedef struct {
 
 typedef struct {
     uint8_t *reg_lo; /* [ir_nslots()] register of the (low) word, 0 = none */
-    uint8_t
-        *reg_hi; /* [ir_nslots()] register of the high word (64-bit values) */
-    uint32_t *slot_off;   /* [ir_nslots()] spill offset in the spill area, or
+    uint8_t *reg_hi; /* [ir_nslots()] register of the high word (64-bit values)
+                      */
+    uint32_t *slot_off; /* [ir_nslots()] spill offset in the spill area, or
                              RA_SLOT_NONE */
     uint32_t spill_bytes; /* size of the spill area */
-    uint32_t used_regs;   /* mask of the registers assigned to some value */
+    uint32_t used_regs; /* mask of the registers assigned to some value */
 } ra_result;
 
 /*

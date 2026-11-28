@@ -300,7 +300,7 @@ static bool is_written(const wc_ctx *ctx, uint16_t var)
  */
 static ssa_site local_site(const wc_ctx *ctx, const wdec_instr_t *ins)
 {
-    return (ssa_site){.var = (uint16_t)ins->imm.index, .blk = ctx->ir->cur};
+    return (ssa_site){ .var = (uint16_t)ins->imm.index, .blk = ctx->ir->cur };
 }
 
 /**
@@ -364,12 +364,12 @@ static ir_ref resolve_result(wc_ctx *ctx, ir_blk join, unsigned type)
         return ctx->edge_val[ctx->ir->blocks[join].pred_head];
     }
     ir_ref phi = ir_phi_new(ctx->ir, join, type);
-    ir_phi_alloc_args(ctx->ir, (ir_block_phi){.blk = join, .phi = phi});
+    ir_phi_alloc_args(ctx->ir, (ir_block_phi){ .blk = join, .phi = phi });
     unsigned pred = 0;
     uint16_t edge;
     IR_FOR_EACH_PRED(ctx->ir, join, edge)
     {
-        ir_phi_set_arg(ctx->ir, (ir_phi_slot){.phi = phi, .pred = pred++},
+        ir_phi_set_arg(ctx->ir, (ir_phi_slot){ .phi = phi, .pred = pred++ },
                        ctx->edge_val[edge]);
     }
     ir_ref trivial = ir_phi_try_trivial_reclaim(ctx->ir, phi, join);
@@ -699,8 +699,8 @@ static void end_block(wc_ctx *ctx, const wc_frame *frame)
         ir_block_begin(ctx->ir, frame->join);
     }
     if (frame_has_result(frame)) {
-        push_opd(ctx, ctx->dead ? IR_NIL
-                                : resolve_result(ctx, frame->join,
+        push_opd(ctx, ctx->dead ? IR_NIL :
+                                  resolve_result(ctx, frame->join,
                                                  ir_type_of(frame->end_type)));
     }
 }
@@ -1081,9 +1081,9 @@ static ir_ref emit_const(ir_func *out, const wdec_instr_t *ins)
     case WDEC_OP_I64_CONST:
         return ir_emit_i64(out, (uint64_t)ins->imm.i64);
     case WDEC_OP_F32_CONST:
-        return ir_emit_const32(
-            out, IR_T_F32,
-            (uint32_t)read_le(ins->imm.f32_bytes, sizeof(uint32_t)));
+        return ir_emit_const32(out, IR_T_F32,
+                               (uint32_t)read_le(ins->imm.f32_bytes,
+                                                 sizeof(uint32_t)));
     case WDEC_OP_F64_CONST:
         return ir_emit_f64(out, read_le(ins->imm.f64_bytes, sizeof(uint64_t)));
     default:
@@ -1349,12 +1349,12 @@ static wasmc_err_t emit_entry(wc_ctx *ctx, const wdec_functype_t *ftype)
     ir_blk entry = ir_block_new(out);
     ir_block_begin(out, entry);
     for (uint32_t i = 0; i < ctx->nlocals; i++) {
-        ir_ref val = i < ftype->param_count
-                         ? ir_emit_param(out, ctx->local_ty[i], i)
-                         : get_zero(ctx, ctx->local_ty[i]);
+        ir_ref val = i < ftype->param_count ?
+                         ir_emit_param(out, ctx->local_ty[i], i) :
+                         get_zero(ctx, ctx->local_ty[i]);
         ctx->init_val[i] = val;
         if (is_written(ctx, (uint16_t)i)) {
-            ssa_write(&ctx->ssa, (ssa_site){.var = (uint16_t)i, .blk = entry},
+            ssa_write(&ctx->ssa, (ssa_site){ .var = (uint16_t)i, .blk = entry },
                       val);
         }
     }
@@ -1448,12 +1448,12 @@ struct numeric_op {
     uint8_t type;
     uint8_t arity;
 };
-#define NUMOP(op)       (WDEC_OP_##op - NUMERIC_FIRST)
-#define TESTOP(op)      {IR_OP_##op, IR_T_I32, UNARY}
-#define RELOP(op)       {IR_OP_##op, IR_T_I32, BINARY}
-#define UNOP(op, type)  {IR_OP_##op, IR_T_##type, UNARY}
-#define BINOP(op, type) {IR_OP_##op, IR_T_##type, BINARY}
-#define CVTOP(op, to)   {IR_OP_##op, IR_T_##to, UNARY}
+#define NUMOP(op) (WDEC_OP_##op - NUMERIC_FIRST)
+#define TESTOP(op) { IR_OP_##op, IR_T_I32, UNARY }
+#define RELOP(op) { IR_OP_##op, IR_T_I32, BINARY }
+#define UNOP(op, type) { IR_OP_##op, IR_T_##type, UNARY }
+#define BINOP(op, type) { IR_OP_##op, IR_T_##type, BINARY }
+#define CVTOP(op, to) { IR_OP_##op, IR_T_##to, UNARY }
 static const struct numeric_op NUMERIC[] = {
     /* clang-format off */
     /* testops and relops */
@@ -1605,8 +1605,8 @@ struct load_op {
     uint8_t opcode;
     uint8_t type;
 };
-#define LOADOP(op)     (WDEC_OP_##op - WDEC_OP_I32_LOAD)
-#define LOAD(op, type) {IR_OP_##op, IR_T_##type}
+#define LOADOP(op) (WDEC_OP_##op - WDEC_OP_I32_LOAD)
+#define LOAD(op, type) { IR_OP_##op, IR_T_##type }
 static const struct load_op LOADS[] = {
     /* clang-format off */
     [LOADOP(I32_LOAD)]     = LOAD(LOAD, I32),

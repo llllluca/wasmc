@@ -41,9 +41,9 @@
 #define SLOT_NONE RA_SLOT_NONE
 /* emitter bits of ctx->flags, next to ra.h's RA_FOLDED and RA_NARROW and
  * the use count (bits 0-1) */
-#define HI_ZERO   0x20u /* i64 whose high word is known zero (find_narrow()) */
-#define HI_USED   0x10u /* i64 whose high word a user reads (find_dead_hi()) */
-#define NTRAPS    16u
+#define HI_ZERO 0x20u /* i64 whose high word is known zero (find_narrow()) */
+#define HI_USED 0x10u /* i64 whose high word a user reads (find_dead_hi()) */
+#define NTRAPS 16u
 #define MAX_SAVED 13u
 /* alignment padding between the groups of one scratch reservation */
 #define MEM_PAD 16u
@@ -52,11 +52,11 @@
 #define ARRAY_LEN(arr) (sizeof(arr) / sizeof((arr)[0]))
 
 enum {
-    WORD_BITS = 32,             /* a register, an i32 */
+    WORD_BITS = 32, /* a register, an i32 */
     SIGN_SHIFT = WORD_BITS - 1, /* moves the sign bit to bit 0 or back */
     I32_SHIFT_MASK = WORD_BITS - 1,
     I64_SHIFT_MASK = (2 * WORD_BITS) - 1,
-    STACK_ALIGN = 16,    /* the psABI keeps sp 16-byte aligned */
+    STACK_ALIGN = 16, /* the psABI keeps sp 16-byte aligned */
     PINNED_MEM_REGS = 2, /* s3 and s4, when memory is used */
 };
 
@@ -239,8 +239,8 @@ static int is_wide_param(wdec_valtype_t type)
  */
 static uint32_t val_size(unsigned type)
 {
-    return is_wide(type) ? (uint32_t)sizeof(uint64_t)
-                         : (uint32_t)sizeof(uint32_t);
+    return is_wide(type) ? (uint32_t)sizeof(uint64_t) :
+                           (uint32_t)sizeof(uint32_t);
 }
 
 /**
@@ -324,19 +324,19 @@ static const itype_fn alu_ri[IR_OP__COUNT] = {
 /* Soft-float intrinsic of each float operation, by operand width [f32,
  * f64]; 0 (aot_set_exception_with_id) = none. */
 static const uint8_t float_sym[IR_OP__COUNT][2] = {
-    [IR_OP_FADD] = {WAMR_SYM_F32_ADD, WAMR_SYM_F64_ADD},
-    [IR_OP_FSUB] = {WAMR_SYM_F32_SUB, WAMR_SYM_F64_SUB},
-    [IR_OP_FMUL] = {WAMR_SYM_F32_MUL, WAMR_SYM_F64_MUL},
-    [IR_OP_FDIV] = {WAMR_SYM_F32_DIV, WAMR_SYM_F64_DIV},
-    [IR_OP_FMIN] = {WAMR_SYM_F32_MIN, WAMR_SYM_F64_MIN},
-    [IR_OP_FMAX] = {WAMR_SYM_F32_MAX, WAMR_SYM_F64_MAX},
-    [IR_OP_FSQRT] = {WAMR_SYM_F32_SQRT, WAMR_SYM_F64_SQRT},
-    [IR_OP_FCEIL] = {WAMR_SYM_F32_CEIL, WAMR_SYM_F64_CEIL},
-    [IR_OP_FFLOOR] = {WAMR_SYM_F32_FLOOR, WAMR_SYM_F64_FLOOR},
-    [IR_OP_FTRUNC] = {WAMR_SYM_F32_TRUNC, WAMR_SYM_F64_TRUNC},
-    [IR_OP_FNEAREST] = {WAMR_SYM_F32_RINT, WAMR_SYM_F64_RINT},
-    [IR_OP_DEMOTE] = {WAMR_SYM_F64_TO_F32, WAMR_SYM_F64_TO_F32},
-    [IR_OP_PROMOTE] = {WAMR_SYM_F32_TO_F64, WAMR_SYM_F32_TO_F64},
+    [IR_OP_FADD] = { WAMR_SYM_F32_ADD, WAMR_SYM_F64_ADD },
+    [IR_OP_FSUB] = { WAMR_SYM_F32_SUB, WAMR_SYM_F64_SUB },
+    [IR_OP_FMUL] = { WAMR_SYM_F32_MUL, WAMR_SYM_F64_MUL },
+    [IR_OP_FDIV] = { WAMR_SYM_F32_DIV, WAMR_SYM_F64_DIV },
+    [IR_OP_FMIN] = { WAMR_SYM_F32_MIN, WAMR_SYM_F64_MIN },
+    [IR_OP_FMAX] = { WAMR_SYM_F32_MAX, WAMR_SYM_F64_MAX },
+    [IR_OP_FSQRT] = { WAMR_SYM_F32_SQRT, WAMR_SYM_F64_SQRT },
+    [IR_OP_FCEIL] = { WAMR_SYM_F32_CEIL, WAMR_SYM_F64_CEIL },
+    [IR_OP_FFLOOR] = { WAMR_SYM_F32_FLOOR, WAMR_SYM_F64_FLOOR },
+    [IR_OP_FTRUNC] = { WAMR_SYM_F32_TRUNC, WAMR_SYM_F64_TRUNC },
+    [IR_OP_FNEAREST] = { WAMR_SYM_F32_RINT, WAMR_SYM_F64_RINT },
+    [IR_OP_DEMOTE] = { WAMR_SYM_F64_TO_F32, WAMR_SYM_F64_TO_F32 },
+    [IR_OP_PROMOTE] = { WAMR_SYM_F32_TO_F64, WAMR_SYM_F32_TO_F64 },
 };
 
 /**
@@ -379,10 +379,10 @@ static int is_ordered_cmp(unsigned opcode)
 static cmp_t cmp_form(unsigned opcode)
 {
     static const cmp_t form[] = {
-        {0, 0, 0}, {0, 0, 1}, /* lt_s, lt_u */
-        {1, 0, 0}, {1, 0, 1}, /* gt */
-        {1, 1, 0}, {1, 1, 1}, /* le */
-        {0, 1, 0}, {0, 1, 1}, /* ge */
+        { 0, 0, 0 }, { 0, 0, 1 }, /* lt_s, lt_u */
+        { 1, 0, 0 }, { 1, 0, 1 }, /* gt */
+        { 1, 1, 0 }, { 1, 1, 1 }, /* le */
+        { 0, 1, 0 }, { 0, 1, 1 }, /* ge */
     };
     return form[opcode - IR_OP_LT_S];
 }
@@ -654,13 +654,13 @@ static void bind_j(const em_t *ctx, uint32_t site)
 /* Values                                                                   */
 /* ------------------------------------------------------------------------ */
 
-#define FOR_EACH_PHI(func, blk, phi)                                           \
-    for (ir_ref phi = (func)->blocks[(blk)].phi_head; (phi) != IR_NIL;         \
+#define FOR_EACH_PHI(func, blk, phi)                                   \
+    for (ir_ref phi = (func)->blocks[(blk)].phi_head; (phi) != IR_NIL; \
          (phi) = ir_a((func)->insn[(phi)]))
 
-#define FOR_EACH_INSN(func, blk, ref)                                          \
-    for (ir_ref ref = (func)->blocks[(blk)].first;                             \
-         (ref) < (func)->blocks[(blk)].end;                                    \
+#define FOR_EACH_INSN(func, blk, ref)              \
+    for (ir_ref ref = (func)->blocks[(blk)].first; \
+         (ref) < (func)->blocks[(blk)].end;        \
          (ref) += (ir_ref)ir_insn_len((func)->insn[(ref)]))
 
 /**
@@ -941,7 +941,7 @@ typedef struct {
     uint32_t stack;
 } abi_cursor;
 
-#define ABI_CURSOR_START {RV_A1, 0}
+#define ABI_CURSOR_START { RV_A1, 0 }
 
 /**
  * abi_place() - Place the next argument of a call.
@@ -955,7 +955,7 @@ typedef struct {
  */
 static place_t abi_place(wdec_valtype_t type, abi_cursor *next)
 {
-    place_t place = {-1, -1, 0, 0};
+    place_t place = { -1, -1, 0, 0 };
     if (!is_wide_param(type)) {
         if (next->reg <= RV_A7) {
             place.reg_lo = (int8_t)next->reg++;
@@ -1028,9 +1028,9 @@ static uint32_t abi_stack_bytes(const wdec_functype_t *ftype)
 static wasmc_err_t call_type(const em_t *ctx, ir_insn insn,
                              wdec_functype_t *ftype)
 {
-    return ir_op(insn) == IR_OP_CALL
-               ? wdec_func_type(ctx->m, ir_bc32(insn), ftype)
-               : wdec_get_type(ctx->m, ir_c(insn), ftype);
+    return ir_op(insn) == IR_OP_CALL ?
+               wdec_func_type(ctx->m, ir_bc32(insn), ftype) :
+               wdec_get_type(ctx->m, ir_c(insn), ftype);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1125,8 +1125,10 @@ static void count_uses(em_t *ctx)
         FOR_EACH_PHI(func, blk, phi)
         {
             for (unsigned idx = 0; idx < func->blocks[blk].npreds; idx++) {
-                count_use(ctx, ir_phi_arg(func, (ir_phi_slot){.phi = phi,
-                                                              .pred = idx}));
+                count_use(ctx, ir_phi_arg(func, (ir_phi_slot){
+                                                    .phi = phi,
+                                                    .pred = idx,
+                                                }));
             }
         }
         FOR_EACH_INSN(func, blk, i)
@@ -1240,7 +1242,8 @@ static int narrow_seed_phis(em_t *ctx)
 static int narrow_phi(em_t *ctx, const ir_block *block, ir_ref phi)
 {
     for (unsigned idx = 0; idx < block->npreds; idx++) {
-        ir_ref arg = ir_phi_arg(ctx->f, (ir_phi_slot){.phi = phi, .pred = idx});
+        ir_ref arg =
+            ir_phi_arg(ctx->f, (ir_phi_slot){ .phi = phi, .pred = idx });
         if (arg != phi && !hi_zero(ctx, arg)) {
             return 0;
         }
@@ -1339,8 +1342,9 @@ static int use_hi(em_t *ctx, ir_ref ref, int used)
 static int shift_amount(const em_t *ctx, ir_insn insn)
 {
     uint64_t amount;
-    return const64_of(ctx, ir_b(insn), &amount) ? (int)(amount & I64_SHIFT_MASK)
-                                                : -1;
+    return const64_of(ctx, ir_b(insn), &amount) ?
+               (int)(amount & I64_SHIFT_MASK) :
+               -1;
 }
 
 /**
@@ -1457,7 +1461,7 @@ static int dead_hi_block(em_t *ctx, ir_blk blk, ir_ref *list)
         int own = (ctx->flags[phi] & HI_USED) != 0;
         for (unsigned idx = 0; idx < block->npreds; idx++) {
             ir_ref arg =
-                ir_phi_arg(func, (ir_phi_slot){.phi = phi, .pred = idx});
+                ir_phi_arg(func, (ir_phi_slot){ .phi = phi, .pred = idx });
             changed |= use_hi(ctx, arg, own);
         }
     }
@@ -1630,9 +1634,9 @@ static wasmc_err_t scan_func(em_t *ctx)
 
 /* s3/s4 come last: they are pinned (not allocatable) when the function
  * uses the memory. */
-static const uint8_t callee_regs[] = {RV_S5,  RV_S6,  RV_S7, RV_S8, RV_S9,
-                                      RV_S10, RV_S11, RV_S0, RV_S3, RV_S4};
-static const uint8_t caller_regs[] = {RV_A6, RV_A7};
+static const uint8_t callee_regs[] = { RV_S5,  RV_S6,  RV_S7, RV_S8, RV_S9,
+                                       RV_S10, RV_S11, RV_S0, RV_S3, RV_S4 };
+static const uint8_t caller_regs[] = { RV_A6, RV_A7 };
 
 /**
  * layout_frame() - Allocate the registers and lay out the frame.
@@ -1851,12 +1855,13 @@ static uint32_t edge_moves(em_t *ctx, cfg_edge edge)
     uint32_t count = 0;
     FOR_EACH_PHI(func, edge.to, phi)
     {
-        ir_ref val = ir_phi_arg(func, (ir_phi_slot){.phi = phi, .pred = pred});
+        ir_ref val =
+            ir_phi_arg(func, (ir_phi_slot){ .phi = phi, .pred = pred });
         if (val == phi || val == IR_NIL) {
             continue;
         }
         for (int hi = 0; hi <= is_wide(ir_ty(func->insn[phi])); hi++) {
-            pmove_t move = {word_loc(ctx, phi, hi), 0, 0, 0};
+            pmove_t move = { word_loc(ctx, phi, hi), 0, 0, 0 };
             if (move.dst == SLOT_NONE) {
                 continue;
             }
@@ -1943,7 +1948,7 @@ static void parallel_copy(em_t *ctx, uint32_t n)
             idx++;
         }
         uint32_t dst = moves[idx].dst;
-        emit_move(ctx, &(pmove_t){.dst = RV_T0, .src = dst});
+        emit_move(ctx, &(pmove_t){ .dst = RV_T0, .src = dst });
         for (uint32_t i = 0; i < n; i++) {
             if (!moves[i].done && !moves[i].src_const && moves[i].src == dst) {
                 moves[i].src = RV_T0;
@@ -1978,7 +1983,8 @@ static int edge_is_nop(em_t *ctx, cfg_edge edge)
     unsigned pred = pred_index(ctx, edge);
     FOR_EACH_PHI(func, edge.to, phi)
     {
-        ir_ref val = ir_phi_arg(func, (ir_phi_slot){.phi = phi, .pred = pred});
+        ir_ref val =
+            ir_phi_arg(func, (ir_phi_slot){ .phi = phi, .pred = pred });
         if (val == phi || val == IR_NIL) {
             continue;
         }
@@ -2056,8 +2062,8 @@ static void clz32(em_t *ctx)
         uint32_t limit;
         unsigned log;
     } step[] = {
-        {0x00010000U, 4}, {0x01000000U, 3}, {0x10000000U, 2},
-        {0x40000000U, 1}, {0x80000000U, 0},
+        { 0x00010000U, 4 }, { 0x01000000U, 3 }, { 0x10000000U, 2 },
+        { 0x40000000U, 1 }, { 0x80000000U, 0 },
     };
     emit(ctx, rv_mv(RV_T1, RV_T0));
     emit(ctx, rv_mv(RV_A2, RV_ZERO));
@@ -2129,8 +2135,8 @@ static void shift64(em_t *ctx, unsigned opcode)
         emit(ctx, rv_or(RV_A3, RV_A3, RV_T6));
     } else {
         emit(ctx, rv_srl(RV_A2, RV_T0, RV_T4));
-        emit(ctx, opcode == IR_OP_SHR_U ? rv_srl(RV_A3, RV_T1, RV_T4)
-                                        : rv_sra(RV_A3, RV_T1, RV_T4));
+        emit(ctx, opcode == IR_OP_SHR_U ? rv_srl(RV_A3, RV_T1, RV_T4) :
+                                          rv_sra(RV_A3, RV_T1, RV_T4));
         emit(ctx, rv_slli(RV_T6, RV_T1, 1));
         emit(ctx, rv_sll(RV_T6, RV_T6, RV_T5));
         emit(ctx, rv_or(RV_A2, RV_A2, RV_T6));
@@ -2189,8 +2195,8 @@ typedef struct {
 static void lt64(em_t *ctx, unsigned dst, reg_pair first, reg_pair second,
                  bool is_signed)
 {
-    emit(ctx, is_signed ? rv_slt(RV_T4, first.hi, second.hi)
-                        : rv_sltu(RV_T4, first.hi, second.hi));
+    emit(ctx, is_signed ? rv_slt(RV_T4, first.hi, second.hi) :
+                          rv_sltu(RV_T4, first.hi, second.hi));
     emit(ctx, rv_xor(RV_T5, first.hi, second.hi));
     emit(ctx, rv_seqz(RV_T5, RV_T5));
     emit(ctx, rv_sltu(RV_T6, first.lo, second.lo));
@@ -2243,8 +2249,8 @@ static void funnel(em_t *ctx, bool left, unsigned dst, unsigned src,
                    unsigned other, unsigned shamt)
 {
     emit(ctx, left ? rv_slli(dst, src, shamt) : rv_srli(dst, src, shamt));
-    emit(ctx, left ? rv_srli(RV_T4, other, WORD_BITS - shamt)
-                   : rv_slli(RV_T4, other, WORD_BITS - shamt));
+    emit(ctx, left ? rv_srli(RV_T4, other, WORD_BITS - shamt) :
+                     rv_slli(RV_T4, other, WORD_BITS - shamt));
     emit(ctx, rv_or(dst, dst, RV_T4));
 }
 
@@ -2262,7 +2268,7 @@ static void rotl64_imm(em_t *ctx, reg_pair dst, reg_pair src, unsigned shamt,
                        bool want_hi)
 {
     if (shamt >= WORD_BITS) { /* rotl 32 swaps the words */
-        src = (reg_pair){src.hi, src.lo};
+        src = (reg_pair){ src.hi, src.lo };
         shamt -= WORD_BITS;
     }
     if (!shamt) {
@@ -2431,8 +2437,8 @@ static int emit_shift64_imm(em_t *ctx, ir_ref ref)
     if (!const64_of(ctx, ir_b(insn), &cval)) {
         return 0;
     }
-    reg_pair src = {rd_lo(ctx, op_a, RV_T0), rd_hi(ctx, op_a, RV_T1)};
-    reg_pair dst = {wr_lo(ctx, ref), wr_hi(ctx, ref)};
+    reg_pair src = { rd_lo(ctx, op_a, RV_T0), rd_hi(ctx, op_a, RV_T1) };
+    reg_pair dst = { wr_lo(ctx, ref), wr_hi(ctx, ref) };
     shift64_imm(ctx, ir_op(insn), dst, src, (unsigned)cval,
                 !is_narrow(ctx, ref));
     wr_done(ctx, ref, dst.lo, dst.hi);
@@ -2472,8 +2478,8 @@ static int emit_i64_imm(em_t *ctx, ir_ref ref)
         }
         op_a = ir_b(insn);
     }
-    reg_pair src = {rd_lo(ctx, op_a, RV_T0), rd_hi(ctx, op_a, RV_T1)};
-    reg_pair dst = {wr_lo(ctx, ref), wr_hi(ctx, ref)};
+    reg_pair src = { rd_lo(ctx, op_a, RV_T0), rd_hi(ctx, op_a, RV_T1) };
+    reg_pair dst = { wr_lo(ctx, ref), wr_hi(ctx, ref) };
     if (opcode == IR_OP_ADD || opcode == IR_OP_SUB) {
         /* x - k = x + (-k) */
         add64_imm(ctx, dst, src, opcode == IR_OP_SUB ? 0U - cval : cval,
@@ -2499,8 +2505,8 @@ static int emit_i64_imm(em_t *ctx, ir_ref ref)
  */
 static void divrem64(em_t *ctx, unsigned opcode)
 {
-    static const uint8_t sym[] = {WAMR_SYM_I64_DIV_S, WAMR_SYM_I64_DIV_U,
-                                  WAMR_SYM_I64_REM_S, WAMR_SYM_I64_REM_U};
+    static const uint8_t sym[] = { WAMR_SYM_I64_DIV_S, WAMR_SYM_I64_DIV_U,
+                                   WAMR_SYM_I64_REM_S, WAMR_SYM_I64_REM_U };
     emit(ctx, rv_or(RV_T4, RV_T2, RV_T3));
     br_trap(ctx, rv_beq(RV_T4, RV_ZERO, rv_skip(1)),
             WAMR_EXCE_INTEGER_DIVIDE_BY_ZERO);
@@ -2586,8 +2592,8 @@ static void cmp64(em_t *ctx, cmp_t cmp, unsigned dst, reg_pair lhs,
 {
     if (lhs.hi == RV_ZERO && rhs.hi == RV_ZERO) {
         /* both in [0, 2^32): signed or not, the low words decide */
-        emit(ctx, cmp.swap ? rv_sltu(dst, rhs.lo, lhs.lo)
-                           : rv_sltu(dst, lhs.lo, rhs.lo));
+        emit(ctx, cmp.swap ? rv_sltu(dst, rhs.lo, lhs.lo) :
+                             rv_sltu(dst, lhs.lo, rhs.lo));
     } else if (cmp.swap) {
         lt64(ctx, dst, rhs, lhs, !cmp.uns);
     } else {
@@ -2758,8 +2764,10 @@ static unsigned load_args(em_t *ctx, ir_ref val, unsigned reg)
 static void emit_float_binary(em_t *ctx, ir_ref ref)
 {
     ir_insn insn = ctx->f->insn[ref];
-    static const uint8_t cond[] = {WAMR_FLOAT_EQ, WAMR_FLOAT_NE, WAMR_FLOAT_LT,
-                                   WAMR_FLOAT_GT, WAMR_FLOAT_LE, WAMR_FLOAT_GE};
+    static const uint8_t cond[] = {
+        WAMR_FLOAT_EQ, WAMR_FLOAT_NE, WAMR_FLOAT_LT,
+        WAMR_FLOAT_GT, WAMR_FLOAT_LE, WAMR_FLOAT_GE
+    };
     unsigned opcode = ir_op(insn);
     ir_ref op_a = ir_a(insn);
     ir_ref op_b = ir_b(insn);
@@ -2810,21 +2818,23 @@ static void emit_trunc(em_t *ctx, ir_ref ref)
     /* exclusive limits of |x|'s bits for x >= 0 and x < 0, by [v]
      * (i32 s, i32 u, i64 s, i64 u); verified against a reference on every
      * f32 and on 1e8 f64 around the limits */
-    static const uint32_t L32[4][2] = {{0x4f000000U, 0x4f000001U},
-                                       {0x4f800000U, 0x3f800000U},
-                                       {0x5f000000U, 0x5f000001U},
-                                       {0x5f800000U, 0x3f800000U}};
-    static const uint32_t L64H[4][2] = {{0x41e00000U, 0x41e00000U},
-                                        {0x41f00000U, 0x3ff00000U},
-                                        {0x43e00000U, 0x43e00000U},
-                                        {0x43f00000U, 0x3ff00000U}};
+    static const uint32_t L32[4][2] = { { 0x4f000000U, 0x4f000001U },
+                                        { 0x4f800000U, 0x3f800000U },
+                                        { 0x5f000000U, 0x5f000001U },
+                                        { 0x5f800000U, 0x3f800000U } };
+    static const uint32_t L64H[4][2] = { { 0x41e00000U, 0x41e00000U },
+                                         { 0x41f00000U, 0x3ff00000U },
+                                         { 0x43e00000U, 0x43e00000U },
+                                         { 0x43f00000U, 0x3ff00000U } };
     static const uint32_t L64L[4][2] = {
-        {0U, 0x00200000U}, {0U, 0U}, {0U, 1U}, {0U, 0U}};
+        { 0U, 0x00200000U }, { 0U, 0U }, { 0U, 1U }, { 0U, 0U }
+    };
     static const uint8_t sym[2][4] = {
-        {WAMR_SYM_F32_TO_I32, WAMR_SYM_F32_TO_U32, WAMR_SYM_F32_TO_I64,
-         WAMR_SYM_F32_TO_U64},
-        {WAMR_SYM_F64_TO_I32, WAMR_SYM_F64_TO_U32, WAMR_SYM_F64_TO_I64,
-         WAMR_SYM_F64_TO_U64}};
+        { WAMR_SYM_F32_TO_I32, WAMR_SYM_F32_TO_U32, WAMR_SYM_F32_TO_I64,
+          WAMR_SYM_F32_TO_U64 },
+        { WAMR_SYM_F64_TO_I32, WAMR_SYM_F64_TO_U32, WAMR_SYM_F64_TO_I64,
+          WAMR_SYM_F64_TO_U64 }
+    };
     const unsigned nan = WAMR_EXCE_INVALID_CONVERSION_TO_INTEGER;
     const unsigned ovf = WAMR_EXCE_INTEGER_OVERFLOW;
     unsigned val =
@@ -2885,10 +2895,11 @@ static void emit_float_unary(em_t *ctx, ir_ref ref)
     ir_insn insn = ctx->f->insn[ref];
     /* int -> float, by [source i64][to f64][unsigned] */
     static const uint8_t convert[2][2][2] = {
-        {{WAMR_SYM_I32_TO_F32, WAMR_SYM_U32_TO_F32},
-         {WAMR_SYM_I32_TO_F64, WAMR_SYM_U32_TO_F64}},
-        {{WAMR_SYM_I64_TO_F32, WAMR_SYM_U64_TO_F32},
-         {WAMR_SYM_I64_TO_F64, WAMR_SYM_U64_TO_F64}}};
+        { { WAMR_SYM_I32_TO_F32, WAMR_SYM_U32_TO_F32 },
+          { WAMR_SYM_I32_TO_F64, WAMR_SYM_U32_TO_F64 } },
+        { { WAMR_SYM_I64_TO_F32, WAMR_SYM_U64_TO_F32 },
+          { WAMR_SYM_I64_TO_F64, WAMR_SYM_U64_TO_F64 } }
+    };
     unsigned opcode = ir_op(insn);
     ir_ref op_a = ir_a(insn);
     unsigned aty = ty_of(ctx, op_a);
@@ -2953,9 +2964,9 @@ static void emit_unary(em_t *ctx, ir_ref ref)
         unsigned dst_hi = wr_hi(ctx, ref);
         emit(ctx, rv_mv(dst_lo, src));
         if (!is_narrow(ctx, ref)) { /* extend_u always is */
-            emit(ctx, opcode == IR_OP_EXTEND_S
-                          ? rv_srai(dst_hi, src, SIGN_SHIFT)
-                          : rv_mv(dst_hi, RV_ZERO));
+            emit(ctx, opcode == IR_OP_EXTEND_S ?
+                          rv_srai(dst_hi, src, SIGN_SHIFT) :
+                          rv_mv(dst_hi, RV_ZERO));
         }
         wr_done(ctx, ref, dst_lo, dst_hi);
         return;
@@ -3089,7 +3100,7 @@ static int emit_binary_imm(em_t *ctx, ir_ref ref)
     if (in_range(opcode, IR_OP_SHL, IR_OP_ROTR)) {
         unsigned src = rd_lo(ctx, op_a, RV_T0);
         unsigned dst = wr_lo(ctx, ref);
-        emit_shift_imm(ctx, opcode, (reg_op){.dst = dst, .src = src}, cval);
+        emit_shift_imm(ctx, opcode, (reg_op){ .dst = dst, .src = src }, cval);
         wr_done(ctx, ref, dst, dst);
         return 1;
     }
@@ -3340,8 +3351,8 @@ static uint32_t mem_address(em_t *ctx, mem_access access)
  */
 static uint32_t mem_offset(em_t *ctx, ir_ref ref, ir_insn insn)
 {
-    return (ir_fl(insn) & IR_FL_WIDE) ? (uint32_t)ctx->f->insn[ref + 1]
-                                      : ir_c(insn);
+    return (ir_fl(insn) & IR_FL_WIDE) ? (uint32_t)ctx->f->insn[ref + 1] :
+                                        ir_c(insn);
 }
 
 /**
@@ -3359,17 +3370,18 @@ static void emit_load(em_t *ctx, ir_ref ref)
         itype_fn insn;
     } form[] = {
         /* LOAD (8 bytes for i64/f64), 8_S, 8_U, 16_S, 16_U, 32_S, 32_U */
-        {4, 0, rv_lw},  {1, 1, rv_lb}, {1, 0, rv_lbu}, {2, 1, rv_lh},
-        {2, 0, rv_lhu}, {4, 1, rv_lw}, {4, 0, rv_lw},
+        { 4, 0, rv_lw },  { 1, 1, rv_lb }, { 1, 0, rv_lbu }, { 2, 1, rv_lh },
+        { 2, 0, rv_lhu }, { 4, 1, rv_lw }, { 4, 0, rv_lw },
     };
     unsigned opcode = ir_op(word);
     unsigned type = ir_ty(word);
     int full = opcode == IR_OP_LOAD;
     uint32_t count = full ? val_size(type) : form[opcode - IR_OP_LOAD].size;
-    uint32_t off =
-        mem_address(ctx, (mem_access){.addr = ir_a(word),
-                                      .offset = mem_offset(ctx, ref, word),
-                                      .size = count});
+    uint32_t off = mem_address(ctx, (mem_access){
+                                        .addr = ir_a(word),
+                                        .offset = mem_offset(ctx, ref, word),
+                                        .size = count,
+                                    });
     if (off == SLOT_NONE) {
         return;
     }
@@ -3382,9 +3394,9 @@ static void emit_load(em_t *ctx, ir_ref ref)
         }
     } else if (!full && type == IR_T_I64 && !is_narrow(ctx, ref)) {
         /* sign-extend the loaded value (zero-extended ones are narrow) */
-        emit(ctx, form[opcode - IR_OP_LOAD].sext
-                      ? rv_srai(dst_hi, dst_lo, SIGN_SHIFT)
-                      : rv_mv(dst_hi, RV_ZERO));
+        emit(ctx, form[opcode - IR_OP_LOAD].sext ?
+                      rv_srai(dst_hi, dst_lo, SIGN_SHIFT) :
+                      rv_mv(dst_hi, RV_ZERO));
     }
     wr_done(ctx, ref, dst_lo, dst_hi);
 }
@@ -3400,16 +3412,17 @@ static void emit_store(em_t *ctx, ir_ref ref)
     static const struct {
         uint8_t size;
         itype_fn insn;
-    } form[] = {{4, rv_sw}, {1, rv_sb}, {2, rv_sh}, {4, rv_sw}};
+    } form[] = { { 4, rv_sw }, { 1, rv_sb }, { 2, rv_sh }, { 4, rv_sw } };
     unsigned opcode = ir_op(word);
     ir_ref val = ir_b(word);
     unsigned vty = ty_of(ctx, val);
     int full = opcode == IR_OP_STORE;
     uint32_t count = full ? val_size(vty) : form[opcode - IR_OP_STORE].size;
-    uint32_t off =
-        mem_address(ctx, (mem_access){.addr = ir_a(word),
-                                      .offset = mem_offset(ctx, ref, word),
-                                      .size = count});
+    uint32_t off = mem_address(ctx, (mem_access){
+                                        .addr = ir_a(word),
+                                        .offset = mem_offset(ctx, ref, word),
+                                        .size = count,
+                                    });
     if (off == SLOT_NONE) {
         return;
     }
@@ -3827,7 +3840,7 @@ static uint32_t *blk_chain(em_t *ctx, ir_blk blk)
  */
 static void goto_block(em_t *ctx, ir_blk from, ir_blk dest, ir_blk next)
 {
-    edge_copies(ctx, (cfg_edge){.from = from, .to = dest});
+    edge_copies(ctx, (cfg_edge){ .from = from, .to = dest });
     ir_blk target = jump_target(ctx, dest);
     if (dest != next && target != next) {
         jump(ctx, &ctx->blk[target]);
@@ -3857,18 +3870,18 @@ static uint32_t cond_branch(em_t *ctx, ir_ref val)
     }
     unsigned val2 = rd_lo(ctx, ir_b(insn), RV_T2);
     if (opcode == IR_OP_EQ || opcode == IR_OP_NE) {
-        return opcode == IR_OP_EQ ? rv_beq(src, val2, rv_skip(1))
-                                  : rv_bne(src, val2, rv_skip(1));
+        return opcode == IR_OP_EQ ? rv_beq(src, val2, rv_skip(1)) :
+                                    rv_bne(src, val2, rv_skip(1));
     }
     cmp_t cmp = cmp_form(opcode);
     unsigned len = cmp.swap ? val2 : src;
     unsigned reg = cmp.swap ? src : val2;
     if (cmp.inv) {
-        return cmp.uns ? rv_bgeu(len, reg, rv_skip(1))
-                       : rv_bge(len, reg, rv_skip(1));
+        return cmp.uns ? rv_bgeu(len, reg, rv_skip(1)) :
+                         rv_bge(len, reg, rv_skip(1));
     }
-    return cmp.uns ? rv_bltu(len, reg, rv_skip(1))
-                   : rv_blt(len, reg, rv_skip(1));
+    return cmp.uns ? rv_bltu(len, reg, rv_skip(1)) :
+                     rv_blt(len, reg, rv_skip(1));
 }
 
 /**
@@ -3883,9 +3896,9 @@ static uint32_t cond_branch(em_t *ctx, ir_ref val)
 static ir_blk ifstub_target(em_t *ctx, ir_blk blk)
 {
     ir_insn insn = ctx->f->insn[ctx->f->blocks[blk].term];
-    return needs_copies(ctx, (cfg_edge){.from = blk, .to = ir_b(insn)})
-               ? ir_b(insn)
-               : ir_c(insn);
+    return needs_copies(ctx, (cfg_edge){ .from = blk, .to = ir_b(insn) }) ?
+               ir_b(insn) :
+               ir_c(insn);
 }
 
 /**
@@ -3902,7 +3915,7 @@ static void emit_br_if(em_t *ctx, ir_ref ref)
     const ir_blk next = ctx->next;
     ir_insn insn = ctx->f->insn[ref];
     ir_blk taken = ir_b(insn);
-    const cfg_edge taken_edge = {.from = cur, .to = taken};
+    const cfg_edge taken_edge = { .from = cur, .to = taken };
     ir_blk other = ir_c(insn);
     uint32_t branch = cond_branch(ctx, ir_a(insn));
     if ((taken == next || jump_target(ctx, taken) == next) &&
@@ -3912,8 +3925,8 @@ static void emit_br_if(em_t *ctx, ir_ref ref)
         other = ir_b(insn);
     }
     cond_jump(ctx, branch,
-              needs_copies(ctx, taken_edge) ? &ctx->ifstub[cur]
-                                            : blk_chain(ctx, taken));
+              needs_copies(ctx, taken_edge) ? &ctx->ifstub[cur] :
+                                              blk_chain(ctx, taken));
     goto_block(ctx, cur, other, next);
 }
 
@@ -3927,9 +3940,9 @@ static void emit_br_if(em_t *ctx, ir_ref ref)
  */
 static uint32_t *table_chain(em_t *ctx, ir_blk cur, ir_blk target)
 {
-    return needs_copies(ctx, (cfg_edge){.from = cur, .to = target})
-               ? &ctx->edge_stub[target]
-               : blk_chain(ctx, target);
+    return needs_copies(ctx, (cfg_edge){ .from = cur, .to = target }) ?
+               &ctx->edge_stub[target] :
+               blk_chain(ctx, target);
 }
 
 /**
@@ -3961,7 +3974,7 @@ static void emit_br_table(em_t *ctx, ir_ref ref)
     }
     for (unsigned k = 0; k < count; k++) {
         ir_blk target = ir_succ(func, cur, k);
-        if (needs_copies(ctx, (cfg_edge){.from = cur, .to = target}) &&
+        if (needs_copies(ctx, (cfg_edge){ .from = cur, .to = target }) &&
             chain_pending(ctx->edge_stub[target])) {
             aotw_bind(ctx->w, &ctx->edge_stub[target]);
             goto_block(ctx, cur, target, IR_NIL);
@@ -3984,7 +3997,7 @@ static void emit_param(em_t *ctx, ir_ref ref)
 {
     ir_insn insn = ctx->f->insn[ref];
     abi_cursor next = ABI_CURSOR_START;
-    place_t place = {-1, -1, 0, 0};
+    place_t place = { -1, -1, 0, 0 };
     for (unsigned k = 0; k <= ir_a(insn) && k < ctx->ft.param_count; k++) {
         place = abi_place(ctx->ft.params[k], &next);
     }
@@ -4162,7 +4175,7 @@ static void thread_blocks(em_t *ctx)
         }
         ir_blk target = ir_b(func->insn[blk->term]);
         if (target != blk_id &&
-            edge_is_nop(ctx, (cfg_edge){.from = blk_id, .to = target})) {
+            edge_is_nop(ctx, (cfg_edge){ .from = blk_id, .to = target })) {
             ctx->thread[blk_id] = target;
         }
     }
@@ -4282,8 +4295,9 @@ wasmc_err_t emit_func(ir_func *func, const wdec_module_t *mod, uint32_t funcidx,
     const ir_layout arrays[ARR_COUNT] = {
         [ARR_BLK] = IR_ARRAY(uint32_t, nblocks),
         [ARR_EDGE_STUB] = IR_ARRAY(uint32_t, nblocks),
-        [ARR_MOVES] = {.size = (ctx.max_moves * (uint32_t)sizeof(pmove_t)) + 4U,
-                       .align = 4},
+        [ARR_MOVES] = { .size =
+                            (ctx.max_moves * (uint32_t)sizeof(pmove_t)) + 4U,
+                        .align = 4, },
         [ARR_THREAD] = IR_ARRAY(uint16_t, nblocks),
         [ARR_IFSTUB] = IR_ARRAY(uint32_t, nblocks),
         [ARR_SKIP] = IR_ARRAY(uint8_t, nblocks),

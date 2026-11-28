@@ -21,9 +21,9 @@
 /* Op info table                                                            */
 /* ------------------------------------------------------------------------ */
 
-#define IR_X_INFO(id, name, attr, mask)                                        \
+#define IR_X_INFO(id, name, attr, mask) \
     [IR_OP_##id] = (uint8_t)((mask) | ((attr) << IR_INFO_VMASK_BITS)),
-const uint8_t ir_op_info[IR_OP__COUNT] = {IR_OPCODES(IR_X_INFO)};
+const uint8_t ir_op_info[IR_OP__COUNT] = { IR_OPCODES(IR_X_INFO) };
 #undef IR_X_INFO
 
 /* ------------------------------------------------------------------------ */
@@ -264,9 +264,9 @@ static bool push_chunk(ir_func *func, ir_layout layout, bool exact)
 {
     const size_t header = align_up(sizeof(struct ir_chunk), MEM_ALIGN);
     const uint64_t want = header + ir_scratch_end(0, layout);
-    uint64_t size = func->chunk && !func->chunk->exact
-                        ? 2U * (uint64_t)func->chunk->size
-                        : CHUNK_MIN;
+    uint64_t size = func->chunk && !func->chunk->exact ?
+                        2U * (uint64_t)func->chunk->size :
+                        CHUNK_MIN;
     if (size > CHUNK_MAX) {
         size = CHUNK_MAX;
     }
@@ -275,8 +275,8 @@ static bool push_chunk(ir_func *func, ir_layout layout, bool exact)
     }
     /* while the slot array may grow, it must stay the newest work block */
     const bool aux = !func->finalized;
-    void *(*alloc)(void *, uint32_t) =
-        aux ? func->mem->aux_alloc : func->mem->work_alloc;
+    void *(*alloc)(void *, uint32_t) = aux ? func->mem->aux_alloc :
+                                             func->mem->work_alloc;
     struct ir_chunk *chunk = NULL;
     if (size <= UINT32_MAX) {
         chunk = alloc(func->mem->ctx, (uint32_t)size);
@@ -352,7 +352,7 @@ void ir_scratch_reserve(ir_func *func, uint32_t bytes)
         return;
     }
     if (!extend_chunk(func, (uint64_t)func->scratch_used + bytes)) {
-        push_chunk(func, (ir_layout){.size = bytes, .align = 1}, true);
+        push_chunk(func, (ir_layout){ .size = bytes, .align = 1 }, true);
     }
 }
 
@@ -675,8 +675,8 @@ void ir_emit_br_table(ir_func *func, ir_ref index, const ir_blk *targets,
         return;
     }
     unsigned nslots = pack_slots(ntargets);
-    ir_ref ref = emit_term(
-        func, ir_mk(IR_OP_BR_TABLE, IR_T_VOID, 0, index, 0, ntargets - 1));
+    ir_ref ref = emit_term(func, ir_mk(IR_OP_BR_TABLE, IR_T_VOID, 0, index, 0,
+                                       ntargets - 1));
     if (ref == IR_NIL) {
         return;
     }
@@ -689,8 +689,8 @@ void ir_emit_br_table(ir_func *func, ir_ref index, const ir_blk *targets,
 
 void ir_emit_return(ir_func *func, ir_ref value_or_nil)
 {
-    unsigned type =
-        value_or_nil == IR_NIL ? IR_T_VOID : ir_ty(func->insn[value_or_nil]);
+    unsigned type = value_or_nil == IR_NIL ? IR_T_VOID :
+                                             ir_ty(func->insn[value_or_nil]);
     emit_term(func, ir_mk(IR_OP_RETURN, type, 0, value_or_nil, 0, 0));
 }
 
@@ -908,8 +908,10 @@ static void resolve_phis(ir_func *func, const ir_block *blk)
          phi = ir_a(func->insn[phi])) {
         ir_insn insn = func->insn[phi];
         if (ir_op(insn) == IR_OP_PHI && ir_b(insn) != IR_NIL) {
-            resolve_packed(
-                func, (pack_list){.base = ir_b(insn), .count = ir_c(insn)});
+            resolve_packed(func, (pack_list){
+                                     .base = ir_b(insn),
+                                     .count = ir_c(insn),
+                                 });
         }
     }
 }
@@ -937,8 +939,10 @@ static void resolve_operands(ir_func *func, ir_ref ref)
             ir_mk(opcode, ir_ty(insn), ir_fl(insn), op_a, op_b, op_c);
     }
     if (opcode == IR_OP_CALL || opcode == IR_OP_CALL_INDIRECT) {
-        resolve_packed(
-            func, (pack_list){.base = (ir_ref)(ref + 1), .count = ir_a(insn)});
+        resolve_packed(func, (pack_list){
+                                 .base = (ir_ref)(ref + 1),
+                                 .count = ir_a(insn),
+                             });
     }
 }
 
@@ -1131,7 +1135,7 @@ ir_blk ir_pred(const ir_func *func, ir_pred_pos pos)
 
 ir_blk ir_first_pred(const ir_func *func, ir_blk blk)
 {
-    return ir_pred(func, (ir_pred_pos){.blk = blk, .idx = 0});
+    return ir_pred(func, (ir_pred_pos){ .blk = blk, .idx = 0 });
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1140,10 +1144,10 @@ ir_blk ir_first_pred(const ir_func *func, ir_blk blk)
 #ifdef IR_ENABLE_DUMP
 
 #define IR_X_NAME(id, name, attr, mask) [IR_OP_##id] = (name),
-static const char *const op_names[IR_OP__COUNT] = {IR_OPCODES(IR_X_NAME)};
+static const char *const op_names[IR_OP__COUNT] = { IR_OPCODES(IR_X_NAME) };
 #undef IR_X_NAME
 
-static const char *const ty_names[] = {"void", "i32", "i64", "f32", "f64"};
+static const char *const ty_names[] = { "void", "i32", "i64", "f32", "f64" };
 
 static void put_ref(FILE *out, ir_ref ref)
 {
@@ -1293,13 +1297,15 @@ void ir_dump(const ir_func *func, FILE *out)
                 if (i) {
                     fputs(", ", out);
                 }
-                put_ref(out,
-                        ir_phi_arg(func, (ir_phi_slot){.phi = phi, .pred = i}));
+                put_ref(out, ir_phi_arg(func, (ir_phi_slot){
+                                                  .phi = phi,
+                                                  .pred = i,
+                                              }));
             }
             fputs("]\n", out);
         }
-        unsigned end =
-            blk->end == IR_NIL ? func->ninsn : blk->end; /* block still open */
+        unsigned end = blk->end == IR_NIL ? func->ninsn :
+                                            blk->end; /* block still open */
         for (unsigned i = blk->first; i < end;
              i += ir_insn_len(func->insn[i])) {
             if (ir_op(func->insn[i]) != IR_OP_NOP) {

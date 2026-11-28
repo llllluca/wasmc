@@ -226,18 +226,18 @@ static const struct {
     uint8_t marker;
     uint8_t payload;
 } UTF8_LEADS[] = {
-    {0x80, 0xE0, 0xC0, 0x1F},
-    {0x800, 0xF0, 0xE0, 0x0F},
-    {0x10000, 0xF8, 0xF0, 0x07},
+    { 0x80, 0xE0, 0xC0, 0x1F },
+    { 0x800, 0xF0, 0xE0, 0x0F },
+    { 0x10000, 0xF8, 0xF0, 0x07 },
 };
-#define UTF8_ASCII_END    0x80
-#define UTF8_CONT_MASK    0xC0 /* continuation bytes are 10xxxxxx */
-#define UTF8_CONT_MARKER  0x80
+#define UTF8_ASCII_END 0x80
+#define UTF8_CONT_MASK 0xC0 /* continuation bytes are 10xxxxxx */
+#define UTF8_CONT_MARKER 0x80
 #define UTF8_CONT_PAYLOAD 0x3F
-#define UTF8_CONT_BITS    6
-#define UNICODE_MAX       0x10FFFF
-#define SURROGATE_FIRST   0xD800
-#define SURROGATE_LAST    0xDFFF
+#define UTF8_CONT_BITS 6
+#define UNICODE_MAX 0x10FFFF
+#define SURROGATE_FIRST 0xD800
+#define SURROGATE_LAST 0xDFFF
 
 /* number of continuation bytes after `lead` (1 to 3), 0 if invalid */
 static uint32_t utf8_extra(uint8_t lead)
@@ -271,8 +271,8 @@ static wasmc_err_t check_utf8(const uint8_t *str, uint32_t n)
             if ((cont & UTF8_CONT_MASK) != UTF8_CONT_MARKER) {
                 return WASMC_ERR_BAD_UTF8;
             }
-            code_point =
-                (code_point << UTF8_CONT_BITS) | (cont & UTF8_CONT_PAYLOAD);
+            code_point = (code_point << UTF8_CONT_BITS) |
+                         (cont & UTF8_CONT_PAYLOAD);
         }
         if (code_point < UTF8_LEADS[extra - 1].min ||
             code_point > UNICODE_MAX ||
@@ -731,7 +731,7 @@ static wasmc_err_t decode_code_entry(rd_t *reader, uint32_t typeidx,
     }
     const uint8_t *entry_start = reader->cur;
     const uint8_t *entry_end = entry_start + size;
-    rd_t branch = {entry_start, entry_end};
+    rd_t branch = { entry_start, entry_end };
 
     uint32_t decl_count;
     err = rd_u32(&branch, &decl_count);
@@ -898,7 +898,7 @@ static wasmc_err_t decode_data_entry(rd_t *reader, wdec_data_t *out)
 
 static wasmc_err_t decode_magic(rd_t *reader)
 {
-    static const uint8_t magic[4] = {0x00, 'a', 's', 'm'};
+    static const uint8_t magic[4] = { 0x00, 'a', 's', 'm' };
     const uint8_t *ptr;
     wasmc_err_t err = rd_bytes(reader, 4, &ptr);
     if (err) {
@@ -912,7 +912,7 @@ static wasmc_err_t decode_magic(rd_t *reader)
 
 static wasmc_err_t decode_version(rd_t *reader)
 {
-    static const uint8_t version[4] = {0x01, 0x00, 0x00, 0x00};
+    static const uint8_t version[4] = { 0x01, 0x00, 0x00, 0x00 };
     const uint8_t *ptr;
     wasmc_err_t err = rd_bytes(reader, 4, &ptr);
     if (err) {
@@ -1059,7 +1059,7 @@ wasmc_err_t wdec_decode(wdec_module_t *mod, const uint8_t *buf, uint32_t len)
     memset(mod, 0, sizeof(*mod));
     mod->buf = buf;
     mod->len = len;
-    rd_t reader = {buf, buf + len};
+    rd_t reader = { buf, buf + len };
 
     wasmc_err_t err = decode_magic(&reader);
     if (!err) {
@@ -1079,7 +1079,7 @@ wasmc_err_t wdec_decode(wdec_module_t *mod, const uint8_t *buf, uint32_t len)
         if (size > (uint32_t)(reader.end - reader.cur)) {
             return WASMC_ERR_TRUNCATED;
         }
-        const rd_t sec_rd = {reader.cur, reader.cur + size};
+        const rd_t sec_rd = { reader.cur, reader.cur + size };
         reader.cur = sec_rd.end;
         if (ident == SEC_CUSTOM) {
             err = check_custom_section(sec_rd);
@@ -1108,7 +1108,7 @@ int wdec_type_iter_next(wdec_type_iter_t *iter, wdec_functype_t *out)
     if (iter->cur >= iter->end) {
         return 0;
     }
-    rd_t reader = {iter->cur, iter->end};
+    rd_t reader = { iter->cur, iter->end };
     wasmc_err_t status = decode_functype(&reader, out);
     if (status) {
         iter->err = status;
@@ -1158,7 +1158,7 @@ int wdec_import_iter_next(wdec_import_iter_t *iter, wdec_import_t *out)
     if (iter->cur >= iter->end) {
         return 0;
     }
-    rd_t reader = {iter->cur, iter->end};
+    rd_t reader = { iter->cur, iter->end };
     wasmc_err_t status = decode_import_entry(&reader, out);
     if (status) {
         iter->err = status;
@@ -1209,7 +1209,7 @@ int wdec_locals_iter_next(wdec_locals_iter_t *iter, uint32_t *count,
     if (!iter->cur || iter->cur >= iter->end) {
         return 0;
     }
-    rd_t reader = {iter->cur, iter->end};
+    rd_t reader = { iter->cur, iter->end };
     uint32_t cnt;
     wasmc_err_t status = rd_u32(&reader, &cnt);
     if (status) {
@@ -1249,7 +1249,7 @@ int wdec_func_iter_next(wdec_func_iter_t *iter, wdec_func_t *out)
     if (iter->fcur >= iter->fend || iter->ccur >= iter->cend) {
         return 0;
     }
-    rd_t func_rd = {iter->fcur, iter->fend};
+    rd_t func_rd = { iter->fcur, iter->fend };
     uint32_t typeidx;
     wasmc_err_t status = rd_u32(&func_rd, &typeidx);
     if (status) {
@@ -1258,7 +1258,7 @@ int wdec_func_iter_next(wdec_func_iter_t *iter, wdec_func_t *out)
         iter->ccur = iter->cend;
         return 0;
     }
-    rd_t code_rd = {iter->ccur, iter->cend};
+    rd_t code_rd = { iter->ccur, iter->cend };
     wdec_func_t tmp;
     status = decode_code_entry(&code_rd, typeidx, &tmp);
     if (status) {
@@ -1334,7 +1334,7 @@ wasmc_err_t wdec_func_typeidx(const wdec_module_t *mod, uint32_t funcidx,
     if (local_idx >= mod->funcs.count) {
         return WASMC_ERR_FUNC_INDEX;
     }
-    rd_t reader = {mod->funcs.start, mod->funcs.end};
+    rd_t reader = { mod->funcs.start, mod->funcs.end };
     uint32_t typeidx = 0;
     for (uint32_t i = 0; i <= local_idx; i++) {
         wasmc_err_t status = rd_u32(&reader, &typeidx);
@@ -1405,7 +1405,7 @@ int wdec_br_table_label_iter_next(wdec_br_table_label_iter_t *iter,
     if (iter->cur >= iter->end) {
         return 0;
     }
-    rd_t reader = {iter->cur, iter->end};
+    rd_t reader = { iter->cur, iter->end };
     wasmc_err_t status = rd_u32(&reader, out);
     if (status) {
         iter->err = status;
@@ -1428,7 +1428,7 @@ int wdec_instr_iter_next(wdec_instr_iter_t *iter, wdec_instr_t *out)
     if (iter->cur >= iter->end) {
         return 0;
     }
-    rd_t reader = {iter->cur, iter->end};
+    rd_t reader = { iter->cur, iter->end };
     wasmc_err_t status = decode_instr(&reader, out);
     if (status) {
         iter->err = status;
@@ -1453,7 +1453,7 @@ int wdec_table_iter_next(wdec_table_iter_t *iter, wdec_table_t *out)
     if (iter->cur >= iter->end) {
         return 0;
     }
-    rd_t reader = {iter->cur, iter->end};
+    rd_t reader = { iter->cur, iter->end };
     wasmc_err_t status = decode_table_entry(&reader, out);
     if (status) {
         iter->err = status;
@@ -1503,7 +1503,7 @@ int wdec_mem_iter_next(wdec_mem_iter_t *iter, wdec_limits_t *out)
     if (iter->cur >= iter->end) {
         return 0;
     }
-    rd_t reader = {iter->cur, iter->end};
+    rd_t reader = { iter->cur, iter->end };
     wasmc_err_t status = decode_mem_entry(&reader, out);
     if (status) {
         iter->err = status;
@@ -1553,7 +1553,7 @@ int wdec_global_iter_next(wdec_global_iter_t *iter, wdec_global_t *out)
     if (iter->cur >= iter->end) {
         return 0;
     }
-    rd_t reader = {iter->cur, iter->end};
+    rd_t reader = { iter->cur, iter->end };
     wasmc_err_t status = decode_global_entry(&reader, out);
     if (status) {
         iter->err = status;
@@ -1633,7 +1633,7 @@ int wdec_export_iter_next(wdec_export_iter_t *iter, wdec_export_t *out)
     if (iter->cur >= iter->end) {
         return 0;
     }
-    rd_t reader = {iter->cur, iter->end};
+    rd_t reader = { iter->cur, iter->end };
     wasmc_err_t status = decode_export_entry(&reader, out);
     if (status) {
         iter->err = status;
@@ -1700,7 +1700,7 @@ int wdec_elem_iter_next(wdec_elem_iter_t *iter, wdec_elem_t *out)
     if (iter->cur >= iter->end) {
         return 0;
     }
-    rd_t reader = {iter->cur, iter->end};
+    rd_t reader = { iter->cur, iter->end };
     wasmc_err_t status = decode_elem_entry(&reader, out);
     if (status) {
         iter->err = status;
@@ -1749,7 +1749,7 @@ int wdec_elem_funcidx_iter_next(wdec_elem_funcidx_iter_t *iter, uint32_t *out)
     if (iter->cur >= iter->end) {
         return 0;
     }
-    rd_t reader = {iter->cur, iter->end};
+    rd_t reader = { iter->cur, iter->end };
     wasmc_err_t status = rd_u32(&reader, out);
     if (status) {
         iter->err = status;
@@ -1774,7 +1774,7 @@ int wdec_data_iter_next(wdec_data_iter_t *iter, wdec_data_t *out)
     if (iter->cur >= iter->end) {
         return 0;
     }
-    rd_t reader = {iter->cur, iter->end};
+    rd_t reader = { iter->cur, iter->end };
     wasmc_err_t status = decode_data_entry(&reader, out);
     if (status) {
         iter->err = status;
@@ -1829,8 +1829,8 @@ void wdec_validator_init(wdec_validator_t *validator, uint8_t *buf,
     /* Round the end of buf down so that every control frame, laid out
      * downwards from there, is properly aligned. */
     uintptr_t base = (uintptr_t)buf;
-    uintptr_t end =
-        (base + buf_len) & ~(uintptr_t)(_Alignof(wdec_ctrl_frame_t) - 1);
+    uintptr_t end = (base + buf_len) &
+                    ~(uintptr_t)(_Alignof(wdec_ctrl_frame_t) - 1);
 
     validator->buf = buf;
     validator->buf_len = buf_len;
@@ -1843,7 +1843,7 @@ void wdec_validator_init(wdec_validator_t *validator, uint8_t *buf,
 
 wdec_stack_depth wdec_validator_max_depth(const wdec_validator_t *validator)
 {
-    wdec_stack_depth depth = {validator->opd_max, validator->ctrl_max};
+    wdec_stack_depth depth = { validator->opd_max, validator->ctrl_max };
     return depth;
 }
 
@@ -1995,9 +1995,9 @@ struct memop {
     uint8_t max_align;
     bool is_store;
 };
-#define MEMOP(op)          (WDEC_OP_##op - WDEC_OP_I32_LOAD)
-#define LOAD(type, align)  {WDEC_TYPE_##type, align, false}
-#define STORE(type, align) {WDEC_TYPE_##type, align, true}
+#define MEMOP(op) (WDEC_OP_##op - WDEC_OP_I32_LOAD)
+#define LOAD(type, align) { WDEC_TYPE_##type, align, false }
+#define STORE(type, align) { WDEC_TYPE_##type, align, true }
 static const struct memop MEMOPS[] = {
     /* clang-format off */
     [MEMOP(I32_LOAD)]     = LOAD(I32, 2),
@@ -2049,12 +2049,12 @@ struct numop {
     uint8_t pops;
     wdec_valtype_t out;
 };
-#define NUMOP(op)       (WDEC_OP_##op - WDEC_OP_I32_EQZ)
-#define TESTOP(t)       {WDEC_TYPE_##t, 1, WDEC_TYPE_I32}
-#define RELOP(t)        {WDEC_TYPE_##t, 2, WDEC_TYPE_I32}
-#define UNOP(t)         {WDEC_TYPE_##t, 1, WDEC_TYPE_##t}
-#define BINOP(t)        {WDEC_TYPE_##t, 2, WDEC_TYPE_##t}
-#define CVTOP(from, to) {WDEC_TYPE_##from, 1, WDEC_TYPE_##to}
+#define NUMOP(op) (WDEC_OP_##op - WDEC_OP_I32_EQZ)
+#define TESTOP(t) { WDEC_TYPE_##t, 1, WDEC_TYPE_I32 }
+#define RELOP(t) { WDEC_TYPE_##t, 2, WDEC_TYPE_I32 }
+#define UNOP(t) { WDEC_TYPE_##t, 1, WDEC_TYPE_##t }
+#define BINOP(t) { WDEC_TYPE_##t, 2, WDEC_TYPE_##t }
+#define CVTOP(from, to) { WDEC_TYPE_##from, 1, WDEC_TYPE_##to }
 static const struct numop NUMOPS[] = {
     /* clang-format off */
     /* testops and relops */
@@ -2308,7 +2308,7 @@ static wasmc_err_t validate_br_table(wdec_validator_t *validator,
         return WASMC_ERR_LABEL_INDEX;
     }
 
-    rd_t locals_rd = {tbl->labels, tbl->labels_end};
+    rd_t locals_rd = { tbl->labels, tbl->labels_end };
     for (uint32_t i = 0; i < tbl->count; i++) {
         uint32_t count;
         err = rd_u32(&locals_rd, &count);
@@ -2350,8 +2350,8 @@ static wasmc_err_t pop_call_operands(wdec_validator_t *validator,
             return err;
         }
     }
-    return callee->result_count ? push_opd(validator, callee->results[0])
-                                : WASMC_OK;
+    return callee->result_count ? push_opd(validator, callee->results[0]) :
+                                  WASMC_OK;
 }
 
 static wasmc_err_t validate_call(const body_ctx *ctx, uint32_t fidx)
@@ -2579,9 +2579,9 @@ static wasmc_err_t validate_func_body(const wdec_module_t *mod,
     if (ftype->result_count > 1) {
         return WASMC_ERR_TOO_MANY_RESULTS;
     }
-    wdec_valtype_t func_result =
-        ftype->result_count ? ftype->results[0] : WDEC_TYPE_EMPTY;
-    const body_ctx ctx = {mod, func, ftype, validator};
+    wdec_valtype_t func_result = ftype->result_count ? ftype->results[0] :
+                                                       WDEC_TYPE_EMPTY;
+    const body_ctx ctx = { mod, func, ftype, validator };
 
     validator->opd_top = 0;
     validator->ctrl_top = 0;
@@ -2589,7 +2589,7 @@ static wasmc_err_t validate_func_body(const wdec_module_t *mod,
     if (err) {
         return err;
     }
-    rd_t reader = {func->body, func->body_end};
+    rd_t reader = { func->body, func->body_end };
     while (validator->ctrl_top > 0) {
         if (reader.cur >= reader.end) {
             return WASMC_ERR_TRUNCATED;
@@ -2642,7 +2642,7 @@ static wasmc_err_t validate_const_expr(const wdec_module_t *mod,
                                        const uint8_t *start, const uint8_t *end,
                                        wdec_valtype_t expected)
 {
-    rd_t reader = {start, end};
+    rd_t reader = { start, end };
     uint8_t op_byte;
     wasmc_err_t err = rd_u8(&reader, &op_byte);
     if (err) {
@@ -2770,8 +2770,8 @@ static wasmc_err_t validate_imports(const wdec_module_t *mod)
     if (err) {
         return err;
     }
-    return cnt == mod->imports.count ? WASMC_OK
-                                     : WASMC_ERR_SECTION_SIZE_MISMATCH;
+    return cnt == mod->imports.count ? WASMC_OK :
+                                       WASMC_ERR_SECTION_SIZE_MISMATCH;
 }
 
 /* 3. function/code sections: one body per function, types in range */
@@ -2780,7 +2780,7 @@ static wasmc_err_t validate_func_section(const wdec_module_t *mod)
     if (mod->funcs.count != mod->codes.count) {
         return WASMC_ERR_FUNC_CODE_COUNT_MISMATCH;
     }
-    rd_t reader = {mod->funcs.start, mod->funcs.end};
+    rd_t reader = { mod->funcs.start, mod->funcs.end };
     for (uint32_t i = 0; i < mod->funcs.count; i++) {
         uint32_t typeidx;
         wasmc_err_t err = rd_u32(&reader, &typeidx);
@@ -2791,8 +2791,8 @@ static wasmc_err_t validate_func_section(const wdec_module_t *mod)
             return WASMC_ERR_TYPE_INDEX;
         }
     }
-    return reader.cur == mod->funcs.end ? WASMC_OK
-                                        : WASMC_ERR_SECTION_SIZE_MISMATCH;
+    return reader.cur == mod->funcs.end ? WASMC_OK :
+                                          WASMC_ERR_SECTION_SIZE_MISMATCH;
 }
 
 /* 4. tables: at most one */
@@ -2811,8 +2811,8 @@ static wasmc_err_t validate_tables(const wdec_module_t *mod)
     if (err) {
         return err;
     }
-    return cnt == mod->tables.count ? WASMC_OK
-                                    : WASMC_ERR_SECTION_SIZE_MISMATCH;
+    return cnt == mod->tables.count ? WASMC_OK :
+                                      WASMC_ERR_SECTION_SIZE_MISMATCH;
 }
 
 /* 5. memories: at most one */
@@ -2852,8 +2852,8 @@ static wasmc_err_t validate_globals(const wdec_module_t *mod)
     if (err) {
         return err;
     }
-    return cnt == mod->globals.count ? WASMC_OK
-                                     : WASMC_ERR_SECTION_SIZE_MISMATCH;
+    return cnt == mod->globals.count ? WASMC_OK :
+                                       WASMC_ERR_SECTION_SIZE_MISMATCH;
 }
 
 /* the index of an export is in range for its kind */
@@ -2862,20 +2862,20 @@ static wasmc_err_t validate_export_index(const wdec_module_t *mod,
 {
     switch (exp->kind) {
     case WDEC_EXTKIND_FUNC:
-        return exp->index < wdec_func_count(mod) ? WASMC_OK
-                                                 : WASMC_ERR_FUNC_INDEX;
+        return exp->index < wdec_func_count(mod) ? WASMC_OK :
+                                                   WASMC_ERR_FUNC_INDEX;
     case WDEC_EXTKIND_TABLE:
-        return exp->index < mod->num_import_tables + mod->tables.count
-                   ? WASMC_OK
-                   : WASMC_ERR_TABLE_INDEX;
+        return exp->index < mod->num_import_tables + mod->tables.count ?
+                   WASMC_OK :
+                   WASMC_ERR_TABLE_INDEX;
     case WDEC_EXTKIND_MEM:
-        return exp->index < mod->num_import_mems + mod->mems.count
-                   ? WASMC_OK
-                   : WASMC_ERR_MEM_INDEX;
+        return exp->index < mod->num_import_mems + mod->mems.count ?
+                   WASMC_OK :
+                   WASMC_ERR_MEM_INDEX;
     case WDEC_EXTKIND_GLOBAL:
-        return exp->index < mod->num_import_globals + mod->globals.count
-                   ? WASMC_OK
-                   : WASMC_ERR_GLOBAL_INDEX;
+        return exp->index < mod->num_import_globals + mod->globals.count ?
+                   WASMC_OK :
+                   WASMC_ERR_GLOBAL_INDEX;
     default:
         return WASMC_ERR_BAD_EXPORT_KIND;
     }
@@ -2931,8 +2931,8 @@ static wasmc_err_t validate_exports(const wdec_module_t *mod)
     if (err) {
         return err;
     }
-    return idx == mod->exports.count ? WASMC_OK
-                                     : WASMC_ERR_SECTION_SIZE_MISMATCH;
+    return idx == mod->exports.count ? WASMC_OK :
+                                       WASMC_ERR_SECTION_SIZE_MISMATCH;
 }
 
 /* 8. start function: in range, [] -> [] */

@@ -176,22 +176,24 @@ typedef struct {
 /* imm[11:5] -> 31:25, imm[4:0] -> 11:7 */
 static inline rv_imm_layout rv_s_layout(void)
 {
-    static const rv_imm_piece pieces[] = {{0, 5, 7}, {5, 7, 25}};
-    return (rv_imm_layout){pieces, sizeof pieces / sizeof pieces[0]};
+    static const rv_imm_piece pieces[] = { { 0, 5, 7 }, { 5, 7, 25 } };
+    return (rv_imm_layout){ pieces, sizeof pieces / sizeof pieces[0] };
 }
 /* imm[12] -> 31, imm[10:5] -> 30:25, imm[4:1] -> 11:8, imm[11] -> 7 */
 static inline rv_imm_layout rv_b_layout(void)
 {
     static const rv_imm_piece pieces[] = {
-        {11, 1, 7}, {1, 4, 8}, {5, 6, 25}, {12, 1, 31}};
-    return (rv_imm_layout){pieces, sizeof pieces / sizeof pieces[0]};
+        { 11, 1, 7 }, { 1, 4, 8 }, { 5, 6, 25 }, { 12, 1, 31 }
+    };
+    return (rv_imm_layout){ pieces, sizeof pieces / sizeof pieces[0] };
 }
 /* imm[20] -> 31, imm[10:1] -> 30:21, imm[11] -> 20, imm[19:12] -> 19:12 */
 static inline rv_imm_layout rv_j_layout(void)
 {
     static const rv_imm_piece pieces[] = {
-        {12, 8, 12}, {11, 1, 20}, {1, 10, 21}, {20, 1, 31}};
-    return (rv_imm_layout){pieces, sizeof pieces / sizeof pieces[0]};
+        { 12, 8, 12 }, { 11, 1, 20 }, { 1, 10, 21 }, { 20, 1, 31 }
+    };
+    return (rv_imm_layout){ pieces, sizeof pieces / sizeof pieces[0] };
 }
 
 static inline uint32_t rv_low_bits(unsigned width)

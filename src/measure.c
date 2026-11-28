@@ -23,11 +23,11 @@
 #include <string.h>
 
 /* One byte per open control frame: its kind (FR_KIND bits) and flags. */
-#define FR_BLOCK    0u
-#define FR_LOOP     1u
-#define FR_IF       2u
-#define FR_KIND     3u
-#define FR_ELSE     4u /* IF: `else` seen                                  */
+#define FR_BLOCK 0u
+#define FR_LOOP 1u
+#define FR_IF 2u
+#define FR_KIND 3u
+#define FR_ELSE 4u /* IF: `else` seen                                  */
 #define FR_TARGETED 8u /* BLOCK: some br/br_if/br_table targets its join   */
 
 /*
@@ -226,14 +226,14 @@ static wasmc_err_t measure_block(measure_state *state, wdec_opcode_t opcode)
         break;
     case WDEC_OP_LOOP:
         state->frames[state->depth++] = FR_LOOP;
-        out->blocks += 1;     /* header */
+        out->blocks += 1; /* header */
         out->insn_slots += 1; /* br into the header */
         out->edges += 1;
         out->merges++; /* entry + back edges */
         break;
     default: /* if */
         state->frames[state->depth++] = FR_IF;
-        out->blocks += 3;     /* then, else, join */
+        out->blocks += 3; /* then, else, join */
         out->insn_slots += 1; /* br_if */
         out->edges += 2;
         out->merges++; /* join: then + else */
@@ -316,7 +316,7 @@ static void measure_br_if(measure_state *state, uint32_t label)
         out->blocks += 1; /* continuation */
         out->insn_slots += 1;
     } else {
-        out->blocks += 2;     /* return trampoline + continuation */
+        out->blocks += 2; /* return trampoline + continuation */
         out->insn_slots += 2; /* br_if + return */
     }
     out->edges += 2;
@@ -363,9 +363,9 @@ static wasmc_err_t measure_br_table(measure_state *state,
 static wasmc_err_t measure_call(measure_state *state, const wdec_instr_t *ins)
 {
     wdec_functype_t ftype;
-    wasmc_err_t err = ins->opcode == WDEC_OP_CALL
-                          ? wdec_func_type(state->mod, ins->imm.index, &ftype)
-                          : wdec_get_type(state->mod, ins->imm.index, &ftype);
+    wasmc_err_t err = ins->opcode == WDEC_OP_CALL ?
+                          wdec_func_type(state->mod, ins->imm.index, &ftype) :
+                          wdec_get_type(state->mod, ins->imm.index, &ftype);
     if (err != WASMC_OK) {
         return err;
     }
@@ -442,9 +442,9 @@ static wasmc_err_t measure_instr(measure_state *state, const wdec_instr_t *ins)
         /* every other operator emits one instruction, two for a load or
          * store whose offset does not fit in 16 bits */
         out->insn_slots +=
-            (is_mem_op(ins->opcode) && ins->imm.memarg.offset > UINT16_MAX)
-                ? 2U
-                : 1U;
+            (is_mem_op(ins->opcode) && ins->imm.memarg.offset > UINT16_MAX) ?
+                2U :
+                1U;
         return WASMC_OK;
     }
 }
@@ -504,13 +504,15 @@ wasmc_err_t wmeasure_func(const wdec_module_t *mod, const wdec_func_t *func,
     if ((uint64_t)bitmap_len + caps.ctrl + 2U + WMEASURE_CONST_TMP > tmp_len) {
         return WASMC_ERR_INVALID_ARG;
     }
-    measure_state state = {.mod = mod,
-                           .out = out,
-                           .written = tmp,
-                           .frames = tmp + bitmap_len,
-                           .consts = tmp + bitmap_len + caps.ctrl + 2U,
-                           .depth = 0,
-                           .ctrl_cap = caps.ctrl};
+    measure_state state = {
+        .mod = mod,
+        .out = out,
+        .written = tmp,
+        .frames = tmp + bitmap_len,
+        .consts = tmp + bitmap_len + caps.ctrl + 2U,
+        .depth = 0,
+        .ctrl_cap = caps.ctrl,
+    };
     memset(state.written, 0, bitmap_len);
     memset(state.consts, 0, WMEASURE_CONST_TMP);
 

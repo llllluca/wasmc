@@ -21,8 +21,8 @@
 /* the output reserved for a function's code before it is compiled, as a
  * fraction of its body size (aotw_reserve()), for bodies of at least
  * PRESIZE_MIN_BODY bytes */
-#define PRESIZE_NUM      5U
-#define PRESIZE_DEN      2U
+#define PRESIZE_NUM 5U
+#define PRESIZE_DEN 2U
 #define PRESIZE_MIN_BODY 8192U
 
 #ifdef IR_ENABLE_DUMP
@@ -332,7 +332,7 @@ static void print_dump(const ir_build *build, uint32_t funcidx, bool last)
 static wasmc_err_t compile_function(wc_run *run, uint32_t funcidx,
                                     const wdec_func_t *func, bool last)
 {
-    wmeasure_t meas = {0};
+    wmeasure_t meas = { 0 };
     wdec_functype_t ftype;
     ir_build build;
     run->res->func_index = funcidx;
@@ -491,11 +491,13 @@ wasmc_err_t wasmc_compile(const uint8_t *wasm, uint32_t wasm_len,
     if (err) {
         return err;
     }
-    wc_run run = {.module = &module,
-                  .opt = opt,
-                  .res = res,
-                  .user = mem,
-                  .presize = !wasmc_alloc_is_static(mem)};
+    wc_run run = {
+        .module = &module,
+        .opt = opt,
+        .res = res,
+        .user = mem,
+        .presize = !wasmc_alloc_is_static(mem),
+    };
     run.mem.ctx = &run;
     run.mem.work_alloc = count_work_alloc;
     run.mem.work_free = count_work_free;
@@ -507,9 +509,12 @@ wasmc_err_t wasmc_compile(const uint8_t *wasm, uint32_t wasm_len,
     run.mem.work_shrink = count_work_shrink;
 
     err = validate_module(&run);
-    if (!err) {
-        err = compile_module(&run);
+    if (err) {
+        res->work_peak = run.work_peak;
+        return err;
     }
+
+    err = compile_module(&run);
     res->work_peak = run.work_peak;
     return err;
 }

@@ -219,7 +219,7 @@ ir_layout ssa_loops_layout(const ssa_builder *ssa, uint32_t loops)
 {
     const uint64_t wset_total = (uint64_t)loops * ssa->wset_bytes;
     if (!loops || wset_total > SSA_WSETS_MAX) {
-        return (ir_layout){.size = 0, .align = 1};
+        return (ir_layout){ .size = 0, .align = 1 };
     }
     return IR_ARRAY(uint8_t, (size_t)wset_total);
 }
@@ -426,8 +426,8 @@ static const struct ssa_region *region_keeps(const ssa_builder *ssa,
             high = mid;
         }
     }
-    const bool writes =
-        low < ssa->wfill[site.var] && ssa->wpos[low] <= region->end;
+    const bool writes = low < ssa->wfill[site.var] &&
+                        ssa->wpos[low] <= region->end;
     return writes ? NULL : region;
 }
 
@@ -470,7 +470,7 @@ static void rl_push(ssa_builder *ssa, rl_walk *walk, ir_blk blk)
         walk->failed = true;
         return;
     }
-    ssa->rl[walk->top++] = (ssa_rl_frame){.blk = blk};
+    ssa->rl[walk->top++] = (ssa_rl_frame){ .blk = blk };
 }
 
 /**
@@ -540,7 +540,7 @@ static ir_ref same_value(ir_func *func, const ir_ref *vals, unsigned count)
 static void rl_finish_join(ssa_builder *ssa, rl_walk *walk,
                            const ssa_rl_frame *frame)
 {
-    const ssa_site site = {.var = walk->where.var, .blk = frame->blk};
+    const ssa_site site = { .var = walk->where.var, .blk = frame->blk };
     const unsigned count = ssa->ir->blocks[site.blk].npreds;
     const ir_ref *args = &ssa->rl_args[frame->arg];
     ssa->visiting[site.blk] = 0;
@@ -561,13 +561,14 @@ static void rl_finish_join(ssa_builder *ssa, rl_walk *walk,
         }
         push_def(ssa, site, phi);
     }
-    ir_phi_alloc_args(ssa->ir, (ir_block_phi){.blk = site.blk, .phi = phi});
+    ir_phi_alloc_args(ssa->ir, (ir_block_phi){ .blk = site.blk, .phi = phi });
     if (ir_failed(ssa->ir)) {
         walk->failed = true;
         return;
     }
     for (unsigned i = 0; i < count; i++) {
-        ir_phi_set_arg(ssa->ir, (ir_phi_slot){.phi = phi, .pred = i}, args[i]);
+        ir_phi_set_arg(ssa->ir, (ir_phi_slot){ .phi = phi, .pred = i },
+                       args[i]);
     }
     ir_ref trivial = ir_phi_try_trivial(ssa->ir, phi);
     if (trivial != IR_NIL) {
@@ -602,8 +603,10 @@ static void rl_deliver(ssa_builder *ssa, rl_walk *walk)
     if (++frame->pred < ssa->ir->blocks[frame->blk].npreds) {
         walk->have = false;
         rl_push(ssa, walk,
-                ir_pred(ssa->ir,
-                        (ir_pred_pos){.blk = frame->blk, .idx = frame->pred}));
+                ir_pred(ssa->ir, (ir_pred_pos){
+                                     .blk = frame->blk,
+                                     .idx = frame->pred,
+                                 }));
         return;
     }
     rl_finish_join(ssa, walk, frame);
@@ -650,7 +653,7 @@ static void rl_visit(ssa_builder *ssa, rl_walk *walk)
 {
     ssa_rl_frame *frame = &ssa->rl[walk->top - 1];
     const ir_blk blk = frame->blk;
-    const ssa_site site = {.var = walk->where.var, .blk = blk};
+    const ssa_site site = { .var = walk->where.var, .blk = blk };
     const unsigned count = ssa->ir->blocks[blk].npreds;
     ir_ref val = find_def(ssa, site);
     if (val != IR_NIL) {
@@ -662,7 +665,8 @@ static void rl_visit(ssa_builder *ssa, rl_walk *walk)
         rl_push(ssa, walk, region->head);
     } else if (loop_keeps(ssa, site)) {
         rl_push(ssa, walk,
-                ir_pred(ssa->ir, (ir_pred_pos){.blk = blk, .idx = count - 1U}));
+                ir_pred(ssa->ir,
+                        (ir_pred_pos){ .blk = blk, .idx = count - 1U }));
     } else if (ssa->visiting[blk] || ssa->unsealed[blk] || count == 0) {
         rl_new_phi(ssa, walk, site);
     } else if (count == 1) {
@@ -771,7 +775,7 @@ void ssa_seal_loop(ssa_builder *ssa, ir_blk header)
     const unsigned npreds = ssa->ir->blocks[header].npreds;
     for (ir_ref phi = ssa->ir->blocks[header].phi_head; phi != IR_NIL;
          phi = ir_a(ir_get(ssa->ir, phi))) {
-        const ir_block_phi header_phi = {.blk = header, .phi = phi};
+        const ir_block_phi header_phi = { .blk = header, .phi = phi };
         const uint32_t var = phi_var(ssa, header_phi);
         if (var == UINT16_MAX) {
             ssa_fail(ssa);
@@ -779,13 +783,13 @@ void ssa_seal_loop(ssa_builder *ssa, ir_blk header)
         }
         ir_phi_alloc_args(ssa->ir, header_phi);
         for (unsigned i = 0; i < npreds; i++) {
-            const ir_pred_pos pos = {.blk = header, .idx = i};
+            const ir_pred_pos pos = { .blk = header, .idx = i };
             const ssa_site pred = {
                 .var = (uint16_t)var,
                 .blk = ir_pred(ssa->ir, pos),
             };
             /* no memo at the latch: this read happens once */
-            ir_phi_set_arg(ssa->ir, (ir_phi_slot){.phi = phi, .pred = i},
+            ir_phi_set_arg(ssa->ir, (ir_phi_slot){ .phi = phi, .pred = i },
                            ssa_read(ssa, pred, false));
         }
         /* a trivial phi becomes a FWD, which keeps its link in the chain */

@@ -266,7 +266,7 @@ static uint64_t leb(const uint8_t **pptr, const uint8_t *end, bool is_signed,
 
 static cexpr_t cexpr(const uint8_t *ptr, const uint8_t *end)
 {
-    cexpr_t expr = {0, 0};
+    cexpr_t expr = { 0, 0 };
     if (ptr >= end) {
         return expr;
     }
@@ -435,7 +435,7 @@ static uint32_t valtype_cells(wdec_valtype_t type)
  * runtime then allocates only what the module can reach.
  */
 typedef struct {
-    bool ok;       /* the memory layout was found */
+    bool ok; /* the memory layout was found */
     uint64_t size; /* __heap_base aligned up to HEAP_BASE_ALIGN */
 } mem_shrink;
 
@@ -607,7 +607,7 @@ static wasmc_err_t write_elem_segments(aotw_t *writer)
     wdec_elem_iter_t elem_it;
     put32(writer, wdec_elem_count(mod));
     WDEC_FOR_EACH_ELEM(elem_it, elem, mod) {
-        put32(writer, 0);                   /* mode: active */
+        put32(writer, 0); /* mode: active */
         put32(writer, AOT_VALTYPE_FUNCREF); /* element type */
         put32(writer, elem.tableidx);
         put_init_expr(writer, cexpr(elem.offset_expr, elem.offset_expr_end));
@@ -704,8 +704,8 @@ static wasmc_err_t write_globals(aotw_t *writer)
         align(writer, 4);
         put8(writer, glob.valtype);
         put8(writer, glob.mut);
-        put_init_expr(
-            writer, cexpr(glob.init_expr, glob.init_expr_end)); /* 4-aligned */
+        put_init_expr(writer, cexpr(glob.init_expr,
+                                    glob.init_expr_end)); /* 4-aligned */
     }
     return wdec_global_iter_err(&glob_it);
 }
@@ -797,9 +797,9 @@ static wasmc_err_t find_stack_pointer(const wdec_module_t *mod,
             layout->stack_global = nimp_glob + gidx;
             layout->stack_base = (uint32_t)expr.bits;
             layout->stack_size =
-                layout->stack_base > layout->data_end
-                    ? (uint32_t)(layout->stack_base - layout->data_end)
-                    : (uint32_t)layout->stack_base;
+                layout->stack_base > layout->data_end ?
+                    (uint32_t)(layout->stack_base - layout->data_end) :
+                    (uint32_t)layout->stack_base;
             return WASMC_OK;
         }
         gidx++;
@@ -891,7 +891,8 @@ static wasmc_err_t write_init_data(aotw_t *writer,
         const mem_shrink shrink = {
             .ok = layout.found,
             .size = (layout.heap_base + HEAP_BASE_ALIGN - 1U) &
-                    ~(uint64_t)(HEAP_BASE_ALIGN - 1U)};
+                    ~(uint64_t)(HEAP_BASE_ALIGN - 1U),
+        };
         err = write_memory_info(writer, imports.mem, shrink);
     }
     if (!err) {
@@ -1186,14 +1187,14 @@ void aotw_bind(aotw_t *writer, uint32_t *chain)
             int32_t link = branch ? rv_b_off(insn) : rv_jal_off(insn);
             int64_t delta = (int64_t)target - site;
             if (delta != (int32_t)delta ||
-                !(branch ? rv_fits_branch((int32_t)delta)
-                         : rv_fits_jal((int32_t)delta))) {
+                !(branch ? rv_fits_branch((int32_t)delta) :
+                           rv_fits_jal((int32_t)delta))) {
                 writer->err = WASMC_ERR_CODE_TOO_LARGE;
                 return;
             }
             aotw_patch32(writer, site,
-                         branch ? rv_b_set_off(insn, (int32_t)delta)
-                                : rv_jal(rv_jal_rd(insn), (int32_t)delta));
+                         branch ? rv_b_set_off(insn, (int32_t)delta) :
+                                  rv_jal(rv_jal_rd(insn), (int32_t)delta));
             if (!link) {
                 break;
             }
@@ -1252,8 +1253,8 @@ void aotw_reloc(aotw_t *writer, uint32_t code_off, uint32_t type,
     }
     writer->nrelocs++;
     writer->tail -= RELOC_SIZE;
-    const uint32_t fields[] = {code_off, (uint32_t)addend, type,
-                               writer->sym_index[sym]};
+    const uint32_t fields[] = { code_off, (uint32_t)addend, type,
+                                writer->sym_index[sym] };
     for (unsigned i = 0; i < sizeof fields / sizeof fields[0]; i++) {
         put32_at(writer->buf + writer->tail + (i * sizeof(uint32_t)),
                  fields[i]);

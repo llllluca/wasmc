@@ -14,14 +14,14 @@
 #include <string.h>
 
 #define POS_NONE 0xFFFFFFFFu
-#define SPILLED                                                                \
+#define SPILLED \
     0x80000000u /* in the end[] array: value spilled, low bits = offset */
-#define MAX_ACTIVE      32u
+#define MAX_ACTIVE 32u
 #define MAX_SPILL_SLOTS 64u /* reusable slots tracked; more get fresh ones */
 
 typedef struct {
     uint32_t head; /* position of the loop header */
-    uint32_t end;  /* last position in the loop */
+    uint32_t end; /* last position in the loop */
 } ra_loop;
 
 /* an interval holding registers */
@@ -100,10 +100,10 @@ typedef struct {
     ir_func *func;
     const ra_target *target;
     ra_result *out;
-    uint32_t *end;      /* per slot: interval end, then spill offset */
-    uint16_t *lidx;     /* per block: index in the layout, IR_NIL if none */
+    uint32_t *end; /* per slot: interval end, then spill offset */
+    uint16_t *lidx; /* per block: index in the layout, IR_NIL if none */
     uint32_t *loop_end; /* per loop header: last position in the loop */
-    uint32_t *calls;    /* positions of the calls, sorted */
+    uint32_t *calls; /* positions of the calls, sorted */
     uint32_t ncalls;
     ra_loop *loops; /* sorted by header */
     uint32_t nloops;
@@ -213,7 +213,8 @@ static void phi_uses(ra_state *state, ir_blk blk)
             ir_blk pred = func->edges[edge].from;
             if (func->blocks[pred].term != IR_NIL) {
                 use_at(func, state->end,
-                       ir_phi_arg(func, (ir_phi_slot){.phi = phi, .pred = idx}),
+                       ir_phi_arg(func,
+                                  (ir_phi_slot){ .phi = phi, .pred = idx }),
                        term_pos(func, pred));
             }
             idx++;
@@ -282,7 +283,7 @@ static wasmc_err_t collect_calls_and_loops(ra_state *state)
         const ir_block *block = &func->blocks[blk];
         if (state->loop_end[blk] != POS_NONE) {
             state->loops[state->nloops++] =
-                (ra_loop){2U * block->first, state->loop_end[blk]};
+                (ra_loop){ 2U * block->first, state->loop_end[blk] };
         }
         for (ir_ref i = block->first; i < block->end;
              i += (ir_ref)ir_insn_len(func->insn[i])) {
@@ -356,7 +357,7 @@ typedef struct {
     ir_ref val;
     unsigned need; /* 1 or 2 registers */
     uint32_t elig; /* registers it may use */
-    bool cross;    /* live across a call: callee-saved registers only */
+    bool cross; /* live across a call: callee-saved registers only */
     ra_span live;
 } ra_request;
 
@@ -378,7 +379,7 @@ static uint32_t spill_slot(ra_state *state, uint32_t bytes, ra_span live)
     uint32_t off = state->out->spill_bytes;
     state->out->spill_bytes += bytes;
     if (state->nslots < MAX_SPILL_SLOTS) {
-        state->slots[state->nslots++] = (ra_slot){live.end, off, bytes};
+        state->slots[state->nslots++] = (ra_slot){ live.end, off, bytes };
     }
     return off;
 }
@@ -405,7 +406,7 @@ static bool spill(ra_state *state, const ra_request *req)
     ra_span live = req->live;
     if (best >= 0 && state->act[best].end > req->live.end) {
         victim = state->act[best].val;
-        live = (ra_span){state->act[best].start, state->act[best].end};
+        live = (ra_span){ state->act[best].start, state->act[best].end };
         state->free_regs |= state->act[best].regs;
         state->out->reg_lo[victim] = state->out->reg_hi[victim] = 0;
         state->act[best] = state->act[--state->nact];
@@ -424,7 +425,7 @@ static unsigned phi_hint(const ra_state *state, const ir_block *blk,
     unsigned count = 0;
     for (unsigned pred = 0; pred < blk->npreds && !count; pred++) {
         ir_ref arg = ir_phi_arg(state->func,
-                                (ir_phi_slot){.phi = req->val, .pred = pred});
+                                (ir_phi_slot){ .phi = req->val, .pred = pred });
         if (arg == IR_NIL || arg == req->val || !out->reg_lo[arg]) {
             continue;
         }
@@ -460,7 +461,7 @@ static wasmc_err_t assign_registers(ra_state *state, const ir_block *blk,
                                     const ra_request *req)
 {
     const ra_target *target = state->target;
-    uint8_t got[2] = {0, 0};
+    uint8_t got[2] = { 0, 0 };
     unsigned count = 0;
     if (ir_in_phi_region(state->func, req->val)) {
         count = phi_hint(state, blk, req, got);
@@ -479,7 +480,7 @@ static wasmc_err_t assign_registers(ra_state *state, const ir_block *blk,
         return WASMC_ERR_IR_STATE;
     }
     state->act[state->nact++] =
-        (ra_active){req->val, req->live.start, req->live.end, regs};
+        (ra_active){ req->val, req->live.start, req->live.end, regs };
     return WASMC_OK;
 }
 
@@ -497,13 +498,13 @@ static wasmc_err_t allocate(ra_state *state, const ir_block *blk, ir_ref val,
     }
     ra_request req;
     req.val = val;
-    req.live = (ra_span){def_pos, state->end[val]};
+    req.live = (ra_span){ def_pos, state->end[val] };
     req.live.end = extend_through_loops(state, req.live);
     req.cross = ir_op(func->insn[val]) == IR_OP_PARAM ||
                 crosses(state->calls, state->ncalls, req.live);
     req.need = value_words(state->target, func, val);
-    req.elig = req.cross ? state->callee_mask
-                         : state->callee_mask | state->caller_mask;
+    req.elig = req.cross ? state->callee_mask :
+                           state->callee_mask | state->caller_mask;
 
     expire(state, def_pos); /* free after the last use */
     if (count_regs(state->free_regs & req.elig) < req.need &&
@@ -544,9 +545,9 @@ static void finish_spill_offsets(ra_state *state)
     for (uint32_t val = 0; val < ir_nslots(state->func); val++) {
         uint32_t loc = state->end[val];
         state->end[val] =
-            (!state->out->reg_lo[val] && loc != POS_NONE && (loc & SPILLED))
-                ? loc & ~SPILLED
-                : RA_SLOT_NONE;
+            (!state->out->reg_lo[val] && loc != POS_NONE && (loc & SPILLED)) ?
+                loc & ~SPILLED :
+                RA_SLOT_NONE;
     }
 }
 
