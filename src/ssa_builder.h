@@ -51,8 +51,8 @@ typedef struct ssa_site {
 
 /**
  * struct ssa_sizes - What the builder's arrays are sized from.
- * @blocks: &ir_func.max_blocks.
- * @edges: &ir_func.max_edges.
+ * @blocks: &ir_func.arena.max_blocks.
+ * @edges: &ir_func.arena.max_edges.
  * @nvars: number of variables.
  */
 typedef struct ssa_sizes {

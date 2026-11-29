@@ -300,7 +300,8 @@ static bool is_written(const wc_ctx *ctx, uint16_t var)
  */
 static ssa_site local_site(const wc_ctx *ctx, const wdec_instr_t *ins)
 {
-    return (ssa_site){ .var = (uint16_t)ins->imm.index, .blk = ctx->ir->cur };
+    return (ssa_site){ .var = (uint16_t)ins->imm.index,
+                       .blk = ctx->ir->build.cur };
 }
 
 /**
@@ -525,7 +526,7 @@ static void do_block(wc_ctx *ctx, uint8_t blocktype)
         .join = join,
     };
     push_frame(ctx, &frame);
-    open_region(ctx, ctx->ir->cur);
+    open_region(ctx, ctx->ir->build.cur);
 }
 
 /**
@@ -612,7 +613,7 @@ static void do_if(wc_ctx *ctx, uint8_t blocktype)
     ir_blk then_blk = ir_block_new(ctx->ir);
     ir_blk else_blk = ir_block_new(ctx->ir);
     ir_blk join = ir_block_new(ctx->ir);
-    const ir_blk head = ctx->ir->cur;
+    const ir_blk head = ctx->ir->build.cur;
     if (!ctx->dead) {
         ir_emit_br_if(ctx->ir, cond, then_blk, else_blk);
         ir_block_begin(ctx->ir, then_blk);
@@ -1099,8 +1100,8 @@ static ir_ref emit_const(ir_func *out, const wdec_instr_t *ins)
  * struct wc_sizes - What the fixed arrays are sized from.
  * @opd: operand-stack capacity.
  * @ctrl: control-stack capacity.
- * @blocks: &ir_func.max_blocks.
- * @edges: &ir_func.max_edges.
+ * @blocks: &ir_func.arena.max_blocks.
+ * @edges: &ir_func.arena.max_edges.
  * @nlocals: parameters + declared locals.
  * @loops: `loop` instructions in the body.
  * @results: `block`/`if` instructions with a result.
@@ -1380,8 +1381,8 @@ static wasmc_err_t setup_func(wc_ctx *ctx, const wdec_func_t *func,
     wc_sizes sizes = {
         .opd = caps.opd,
         .ctrl = caps.ctrl,
-        .blocks = ctx->ir->max_blocks,
-        .edges = ctx->ir->max_edges,
+        .blocks = ctx->ir->arena.max_blocks,
+        .edges = ctx->ir->arena.max_edges,
         .nlocals = ctx->nlocals,
     };
     wasmc_err_t err = alloc_ctx(ctx, &sizes);

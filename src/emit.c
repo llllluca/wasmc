@@ -24,7 +24,7 @@
 /*
  * Registers:
  *   s2 module_inst: pinned for the whole function. exec_env, needed only
- *   by the calls, stays in its frame slot (em_t.env_off).
+ *   by the calls, stays in its frame slot (em_t.frame.env_off).
  *   t5: the native address of a memory access (ADDR_REG).
  *   s3 linear memory base, s4 memory bound (size - 1): pinned if the
  *   function accesses the memory, allocatable otherwise.
@@ -44,15 +44,15 @@
  */
 
 #define SLOT_NONE RA_SLOT_NONE
-/* emitter bits of ctx->flags, next to ra.h's RA_FOLDED and RA_NARROW and
+/* emitter bits of ctx->val.flags, next to ra.h's RA_FOLDED and RA_NARROW and
  * the use count (bits 0-1) */
 #define HI_ZERO 0x20u /* i64 whose high word is known zero (find_narrow()) */
 #define HI_USED 0x10u /* i64 whose high word a user reads (find_dead_hi()) */
 #define NTRAPS 16u
-#define NO_POS 0xFFFFFFFFu /* em_t.near_trap, dead_pos, bound_pos: none */
+#define NO_POS 0xFFFFFFFFu /* em_t.isl.near, dead_pos, bound_pos: none */
 /* addresses checked in the current block that em_t remembers */
 #define NCHECKED 16u
-/* em_t.island: the island was forced (a jump over it) */
+/* em_t.dry.island: the island was forced (a jump over it) */
 #define ISLAND_FORCED 0x80000000u
 /* forward reach of c.j and of c.beqz/c.bnez (largest even offset) */
 #define RVC_CJ_REACH 2046u
@@ -107,16 +107,67 @@ typedef struct {
     uint8_t done;
 } pmove_t;
 
+/*
+ * The state of the code generator for one function (em_t) is split by
+ * concern into the sub-structs below. All the arrays are in the scratch
+ * region of the IR: the per-value ones come from ra.c, the per-block ones
+ * from emit_func().
+ */
+
 /**
- * struct em_t - State of the code generator for one function.
- * @f: The function's finalized IR.
- * @w: The AOT writer.
- * @m: The decoded module.
- * @funcidx: Index of the function.
- * @ft: Type of the function.
+ * struct em_options - The compile options (WASMC_OPT_*) that change the code.
  * @bounds: Emit software bounds checks.
  * @aux_check: Emit the aux stack check.
- * @uses_mem: The function accesses the linear memory.
+ * @stress_regs: WASMC_OPT_STRESS_REGS: allocate from the stress lists.
+ * @fwd_cjumps: Forward jumps may be compressed (not
+ *   WASMC_OPT_NO_FWD_CJUMPS).
+ * @long_branches: WASMC_OPT_LONG_BRANCHES: never use the short branch
+ *   forms (testing).
+ */
+typedef struct {
+    int bounds;
+    int aux_check;
+    int stress_regs;
+    int fwd_cjumps;
+    int long_branches;
+} em_options;
+
+/**
+ * struct em_values - Per-value data, [ir_nslots()] arrays indexed by value.
+ * @reg_lo: Register of the low word of each value, 0 = none.
+ * @reg_hi: Register of the high word of each value, 0 = none.
+ * @slot_off: Frame offset of each spilled value, else SLOT_NONE.
+ * @flags: Use count of each value (saturating at 2) and the flag bits:
+ *   RA_FOLDED, RA_NARROW, RA_LAST_A (ra.h), HI_ZERO, HI_USED.
+ *
+ * @reg_lo, @reg_hi and @slot_off are the results of ra.c.
+ */
+typedef struct {
+    uint8_t *reg_lo, *reg_hi;
+    uint32_t *slot_off;
+    uint8_t *flags;
+} em_values;
+
+/**
+ * struct em_frame - The stack frame (layout_frame()).
+ * @size: Frame size.
+ * @env_off: Offset from sp of the frame slot of exec_env, above the spill
+ *   slots (load_exec_env()).
+ * @out_args: Bytes of outgoing stack arguments, at the bottom of the frame.
+ * @saved: Callee-saved registers saved by the prologue.
+ * @nsaved: Number of @saved registers.
+ */
+typedef struct {
+    uint32_t size;
+    uint32_t env_off;
+    uint32_t out_args;
+    uint8_t saved[MAX_SAVED];
+    unsigned nsaved;
+} em_frame;
+
+/**
+ * struct em_memory - The function's use of the linear memory.
+ * @used: The function accesses the linear memory (s3/s4 are pinned).
  * @bound_adj: s4 holds the memory bound (size - 1) minus @bound_adj: 3
  *   (WAMR's bound for 4-byte accesses, size - 4) when a non-empty memory 0
  *   is always at least 4 bytes and the function has more accesses that it
@@ -124,65 +175,146 @@ typedef struct {
  *   (at offset 0), else 0 (bounds_check()).
  * @last3: Accesses at a variable address whose last byte is at offset 3.
  * @last0: The same at offset 0.
- * @short_br: The function is below 4 KiB: conditional branches reach
- *   everything.
- * @stress_regs: WASMC_OPT_STRESS_REGS: allocate from the stress lists.
- * @err: First error, or WASMC_OK.
- * @reg_lo: [ir_nslots()] Register of the low word of each value, 0 = none.
- * @reg_hi: [ir_nslots()] Register of the high word of each value, 0 = none.
- * @slot_off: [ir_nslots()] Frame offset of each spilled value, else SLOT_NONE.
- * @flags: [ir_nslots()] Use count of each value (saturating at 2), RA_FOLDED.
- * @frame: Frame size.
- * @env_off: Offset from sp of the frame slot of exec_env, above the spill
- *   slots (load_exec_env()).
- * @out_args: Bytes of outgoing stack arguments, at the bottom of the frame.
- * @saved: Callee-saved registers saved by the prologue.
- * @nsaved: Number of @saved registers.
- * @ncalls: Number of instructions that clobber the caller-saved registers.
- * @moves: [max_moves] Moves of the parallel copy being emitted.
- * @max_moves: Largest number of moves of an edge, or of the parameters.
+ */
+typedef struct {
+    int used;
+    uint32_t bound_adj;
+    uint32_t last3;
+    uint32_t last0;
+} em_memory;
+
+/**
+ * struct em_checked - Bounds checks done in the current block
+ *   (checked_covers()); cleared at each block start.
+ * @ent: Address values bounds-checked, with the largest offset of a last
+ *   byte checked for each.
+ * @count: Entries of @ent in use.
+ * @next: The entry to replace next when @ent is full.
+ */
+typedef struct {
+    struct {
+        ir_ref addr;
+        uint32_t last;
+    } ent[NCHECKED];
+    unsigned count;
+    unsigned next;
+} em_checked;
+
+/**
+ * struct em_copies - Parallel copies (phi moves and parameters).
+ * @moves: [max] Moves of the parallel copy being emitted.
+ * @max: Largest number of moves of an edge, or of the parameters.
  * @params_done: The parameters are in their locations (emit_params()).
- * @blk: [nblocks] Fix-up chain of each block, then its code offset.
- * @edge_stub: [nblocks] Chain of a br_table copy stub to each block.
- * @ifstub: [nblocks] Chain of the copy stub of each block's br_if.
- * @thread: [nblocks] Block a jump to each block may go to instead.
- * @dry_off: [nblocks] Code offset of each block in the sizing pass: an
- *   upper bound of the distances of the real pass (fwd_bound()).
- * @island: [nblocks] The trap island the sizing pass put before each block
- *   (bitmap of the trap ids, ISLAND_FORCED), 0 if none: replayed by the
- *   real pass (trap_island()).
- * @replay: The real pass, after the sizing pass filled @dry_off and
- *   @island.
- * @fwd_cjumps: Forward jumps may be compressed (not
- *   WASMC_OPT_NO_FWD_CJUMPS).
- * @dry_ifstub: [nblocks] Code offset of each block's br_if copy stub in the
- *   sizing pass, NO_POS if none; @dry_trap, @dry_raise, @dry_ret0,
- *   @dry_ret: the same for the trap stubs, raise, the return-zero path and
- *   the shared epilogue (fwd_bound_off()).
- * @skip: [nblocks] The block emits no code at all.
+ */
+typedef struct {
+    pmove_t *moves;
+    uint32_t max;
+    int params_done;
+} em_copies;
+
+/**
+ * struct em_blocks - The block being emitted, and jump threading.
  * @cur: The block being emitted.
  * @next: The block emitted after @cur, IR_NIL at the end: a jump to it
  *   falls through.
+ * @thread: [nblocks] Block a jump to each block may go to instead.
+ * @skip: [nblocks] The block emits no code at all.
+ */
+typedef struct {
+    ir_blk cur;
+    ir_blk next;
+    uint16_t *thread;
+    uint8_t *skip;
+} em_blocks;
+
+/**
+ * struct em_labels - Jump targets, as fix-up chains (aotw.h).
+ * @blk: [nblocks] Chain of each block, then its code offset.
+ * @edge_stub: [nblocks] Chain of a br_table copy stub to each block.
+ * @ifstub: [nblocks] Chain of the copy stub of each block's br_if.
  * @trap: Chains of the trap stubs (li a1, id; j raise), by exception id.
  * @raise: Chain of the call to aot_set_exception_with_id, then @ret0.
  * @ret0: Chain of the return-zero path (exception already raised).
  * @ret: Chain of the shared epilogue.
- * @near_trap: Code offset of the last local copy of each trap stub (a trap
- *   island, trap_island()), NO_POS if none: a branch within reach of it is
- *   short even in a function too large for short branches.
- * @want_traps: Bitmap of the trap ids branched to in the long form since
- *   their last island: the next island gets a copy of their stubs.
- * @long_traps: Trap branches in the long form since the last island.
+ */
+typedef struct {
+    uint32_t *blk;
+    uint32_t *edge_stub;
+    uint32_t *ifstub;
+    uint32_t trap[NTRAPS];
+    uint32_t raise;
+    uint32_t ret0;
+    uint32_t ret;
+} em_labels;
+
+/**
+ * struct em_sizing - What the sizing pass found, for the real pass.
+ * @blk: [nblocks] Code offset of each block in the sizing pass: an upper
+ *   bound of the distances of the real pass (fwd_bound()).
+ * @island: [nblocks] The trap island the sizing pass put before each block
+ *   (bitmap of the trap ids, ISLAND_FORCED), 0 if none: replayed by the
+ *   real pass (trap_island()).
+ * @ifstub: [nblocks] Code offset of each block's br_if copy stub, NO_POS if
+ *   none; @trap, @raise, @ret0, @ret: the same for the labels of
+ *   &struct em_labels in the trailer (fwd_bound_off()).
+ * @trap: See @ifstub.
+ * @raise: See @ifstub.
+ * @ret0: See @ifstub.
+ * @ret: See @ifstub.
+ * @replay: The real pass is running: the fields above are filled.
+ * @short_br: The function is below 4 KiB: conditional branches reach
+ *   everything (decided from the size of the sizing pass).
+ */
+typedef struct {
+    uint32_t *blk;
+    uint32_t *island;
+    uint32_t *ifstub;
+    uint32_t trap[NTRAPS];
+    uint32_t raise;
+    uint32_t ret0;
+    uint32_t ret;
+    int replay;
+    int short_br;
+} em_sizing;
+
+/**
+ * struct em_islands - Trap islands (trap_island()).
+ * @near: Code offset of the last local copy of each trap stub, NO_POS if
+ *   none: a branch within reach of it is short even in a function too
+ *   large for short branches.
+ * @want: Bitmap of the trap ids branched to in the long form since their
+ *   last island: the next island gets a copy of their stubs.
+ * @nlong: Trap branches in the long form since the last island.
  * @dead_pos: Code offset right after the last unconditional jump that ends
  *   a block (no fall-through there), NO_POS if none.
  * @bound_pos: Code offset of the last bind (a jump target), NO_POS if none.
- * @checked: Address values bounds-checked in the current block, with the
- *   largest offset of a last byte checked for each (checked_covers()).
- * @nchecked: Entries of @checked in use.
- * @checked_next: The entry to replace next when @checked is full.
- *
- * The per-value arrays come from ra.c; all the arrays are in the scratch
- * region of @f.
+ */
+typedef struct {
+    uint32_t near[NTRAPS];
+    uint32_t want;
+    uint32_t nlong;
+    uint32_t dead_pos;
+    uint32_t bound_pos;
+} em_islands;
+
+/**
+ * struct em_t - State of the code generator for one function.
+ * @f: The function's finalized IR.
+ * @w: The AOT writer.
+ * @m: The decoded module.
+ * @funcidx: Index of the function.
+ * @ft: Type of the function.
+ * @err: First error, or WASMC_OK.
+ * @opt: Compile options.
+ * @val: Per-value locations and flags.
+ * @frame: Stack frame layout.
+ * @mem: Linear memory use and bound.
+ * @checked: Bounds checks done in the current block.
+ * @copy: Parallel copies.
+ * @blocks: Current block and jump threading.
+ * @lbl: Jump targets (fix-up chains).
+ * @dry: Results of the sizing pass.
+ * @isl: Trap islands.
  */
 typedef struct {
     ir_func *f;
@@ -190,63 +322,18 @@ typedef struct {
     const wdec_module_t *m;
     uint32_t funcidx;
     wdec_functype_t ft;
-    int bounds;
-    int aux_check;
-    int uses_mem;
-    uint32_t bound_adj;
-    uint32_t last3;
-    uint32_t last0;
-    int short_br;
-    int stress_regs;
-    int params_done;
     wasmc_err_t err;
 
-    uint8_t *reg_lo, *reg_hi;
-    uint32_t *slot_off;
-    uint8_t *flags;
-
-    uint32_t frame;
-    uint32_t env_off;
-    uint32_t out_args;
-    uint8_t saved[MAX_SAVED];
-    unsigned nsaved;
-    uint32_t ncalls;
-
-    pmove_t *moves;
-    uint32_t max_moves;
-
-    uint32_t *blk;
-    uint32_t *edge_stub;
-    uint32_t *ifstub;
-    uint16_t *thread;
-    uint32_t *dry_off;
-    uint32_t *island;
-    int replay;
-    int fwd_cjumps;
-    uint32_t *dry_ifstub;
-    uint32_t dry_trap[NTRAPS];
-    uint32_t dry_raise;
-    uint32_t dry_ret0;
-    uint32_t dry_ret;
-    uint8_t *skip;
-    ir_blk cur;
-    ir_blk next;
-
-    uint32_t trap[NTRAPS];
-    uint32_t near_trap[NTRAPS];
-    uint32_t want_traps;
-    uint32_t long_traps;
-    uint32_t dead_pos;
-    uint32_t bound_pos;
-    struct {
-        ir_ref addr;
-        uint32_t last;
-    } checked[NCHECKED];
-    unsigned nchecked;
-    unsigned checked_next;
-    uint32_t raise;
-    uint32_t ret0;
-    uint32_t ret;
+    em_options opt;
+    em_values val;
+    em_frame frame;
+    em_memory mem;
+    em_checked checked;
+    em_copies copy;
+    em_blocks blocks;
+    em_labels lbl;
+    em_sizing dry;
+    em_islands isl;
 } em_t;
 
 /**
@@ -622,7 +709,7 @@ static void sw_at(em_t *ctx, unsigned src, unsigned base, uint32_t off)
  */
 static void load_exec_env(em_t *ctx, unsigned dst)
 {
-    lw_at(ctx, dst, RV_SP, ctx->env_off);
+    lw_at(ctx, dst, RV_SP, ctx->frame.env_off);
 }
 
 /**
@@ -648,13 +735,13 @@ static uint32_t fwd_bound_off(const em_t *ctx, uint32_t dry_target);
 
 static void jump_trap(em_t *ctx, unsigned ident)
 {
-    if (ctx->near_trap[ident] != NO_POS) { /* a copy behind (trap_island()) */
-        uint32_t target = ctx->near_trap[ident]; /* a bound chain */
+    if (ctx->isl.near[ident] != NO_POS) { /* a copy behind (trap_island()) */
+        uint32_t target = ctx->isl.near[ident]; /* a bound chain */
         aotw_jump_c(ctx->w, &target, RV_ZERO, false);
         return;
     }
-    aotw_jump_c(ctx->w, &ctx->trap[ident], RV_ZERO,
-                fwd_bound_off(ctx, ctx->dry_trap[ident]) <= RVC_CJ_REACH);
+    aotw_jump_c(ctx->w, &ctx->lbl.trap[ident], RV_ZERO,
+                fwd_bound_off(ctx, ctx->dry.trap[ident]) <= RVC_CJ_REACH);
 }
 
 /**
@@ -688,11 +775,11 @@ static void bind_br(em_t *ctx, uint32_t site);
 static uint32_t fwd_bound_from(const em_t *ctx, ir_blk from,
                                uint32_t dry_target)
 {
-    if (!ctx->replay || !ctx->fwd_cjumps || from == IR_NIL ||
+    if (!ctx->dry.replay || !ctx->opt.fwd_cjumps || from == IR_NIL ||
         dry_target == NO_POS) {
         return UINT32_MAX;
     }
-    const uint32_t from_off = ctx->dry_off[from];
+    const uint32_t from_off = ctx->dry.blk[from];
     return dry_target >= from_off ? dry_target - from_off : UINT32_MAX;
 }
 
@@ -700,7 +787,7 @@ static uint32_t fwd_bound_from(const em_t *ctx, ir_blk from,
  * fwd_bound_off() - Upper bound of the distance to a label not bound yet.
  * @ctx: Emitter state.
  * @dry_target: The label's code offset in the sizing pass (a block,
- *   em_t.dry_off; a stub or path of the trailer, em_t.dry_trap ...), NO_POS
+ *   em_t.dry.blk; a stub or path of the trailer, em_t.dry.trap ...), NO_POS
  *   if unknown.
  *
  * The sizing pass emitted the same code with every instruction as large or
@@ -718,19 +805,19 @@ static uint32_t fwd_bound_from(const em_t *ctx, ir_blk from,
  */
 static uint32_t fwd_bound_off(const em_t *ctx, uint32_t dry_target)
 {
-    return fwd_bound_from(ctx, ctx->cur, dry_target);
+    return fwd_bound_from(ctx, ctx->blocks.cur, dry_target);
 }
 
 static uint32_t fwd_bound(const em_t *ctx, ir_blk target)
 {
     return target == IR_NIL ? UINT32_MAX :
-                              fwd_bound_off(ctx, ctx->dry_off[target]);
+                              fwd_bound_off(ctx, ctx->dry.blk[target]);
 }
 
 static void cond_jump(em_t *ctx, uint32_t branch, uint32_t *chain,
                       uint32_t bound)
 {
-    if (ctx->short_br) {
+    if (ctx->dry.short_br) {
         aotw_branch_c(ctx->w, chain, branch, bound <= RVC_CB_REACH);
         return;
     }
@@ -748,19 +835,19 @@ static void cond_jump(em_t *ctx, uint32_t branch, uint32_t *chain,
  */
 static void br_trap(em_t *ctx, uint32_t branch, unsigned ident)
 {
-    if (!ctx->short_br) {
-        const uint32_t near = ctx->near_trap[ident];
+    if (!ctx->dry.short_br) {
+        const uint32_t near = ctx->isl.near[ident];
         const int64_t off = (int64_t)near - aotw_code_pos(ctx->w);
         if (near != NO_POS && rv_fits_branch((int32_t)off)) {
             uint32_t target = near; /* a bound chain: a direct branch */
             aotw_branch(ctx->w, &target, branch);
             return;
         }
-        ctx->want_traps |= 1U << ident;
-        ctx->long_traps++;
+        ctx->isl.want |= 1U << ident;
+        ctx->isl.nlong++;
     }
-    cond_jump(ctx, branch, &ctx->trap[ident],
-              fwd_bound_off(ctx, ctx->dry_trap[ident]));
+    cond_jump(ctx, branch, &ctx->lbl.trap[ident],
+              fwd_bound_off(ctx, ctx->dry.trap[ident]));
 }
 
 /**
@@ -815,7 +902,7 @@ static uint32_t fwd_br(em_t *ctx, uint32_t branch)
  */
 static void bind_br(em_t *ctx, uint32_t site)
 {
-    ctx->bound_pos = aotw_code_pos(ctx->w);
+    ctx->isl.bound_pos = aotw_code_pos(ctx->w);
     int32_t off = (int32_t)(aotw_code_pos(ctx->w) - site);
     if (!rv_fits_branch(off)) {
         fail(ctx, WASMC_ERR_CODE_TOO_LARGE);
@@ -842,7 +929,7 @@ static uint32_t fwd_j(em_t *ctx)
  */
 static void bind_j(em_t *ctx, uint32_t site)
 {
-    ctx->bound_pos = aotw_code_pos(ctx->w);
+    ctx->isl.bound_pos = aotw_code_pos(ctx->w);
     aotw_patch32(ctx->w, site,
                  rv_jal(RV_ZERO, (int32_t)(aotw_code_pos(ctx->w) - site)));
 }
@@ -857,7 +944,7 @@ static void bind_j(em_t *ctx, uint32_t site)
  */
 static void bind(em_t *ctx, uint32_t *chain)
 {
-    ctx->bound_pos = aotw_code_pos(ctx->w);
+    ctx->isl.bound_pos = aotw_code_pos(ctx->w);
     aotw_bind(ctx->w, chain);
 }
 
@@ -868,13 +955,13 @@ static void bind(em_t *ctx, uint32_t *chain)
  */
 static void block_ends(em_t *ctx)
 {
-    ctx->dead_pos = aotw_code_pos(ctx->w);
+    ctx->isl.dead_pos = aotw_code_pos(ctx->w);
 }
 
 /**
  * note_dry() - In the sizing pass, record where a label is bound.
  * @ctx: Emitter state.
- * @dry: Where to record its code offset (em_t.dry_ret, ...).
+ * @dry: Where to record its code offset (em_t.dry.ret, ...).
  */
 static void note_dry(const em_t *ctx, uint32_t *dry)
 {
@@ -929,7 +1016,7 @@ static int const_word(em_t *ctx, ir_ref ref, bool high, uint32_t *out)
         *out = (uint32_t)(high ? val >> WORD_BITS : val);
         return 1;
     }
-    if (high && (ctx->flags[ref] & RA_NARROW)) {
+    if (high && (ctx->val.flags[ref] & RA_NARROW)) {
         *out = 0U; /* known zero: no location */
         return 1;
     }
@@ -968,7 +1055,7 @@ static int const64_of(const em_t *ctx, ir_ref ref, uint64_t *out)
  */
 static int is_narrow(const em_t *ctx, ir_ref ref)
 {
-    return (ctx->flags[ref] & RA_NARROW) != 0;
+    return (ctx->val.flags[ref] & RA_NARROW) != 0;
 }
 
 /**
@@ -985,14 +1072,14 @@ static uint32_t word_loc(em_t *ctx, ir_ref val, bool high)
     if (high && is_narrow(ctx, val)) {
         return SLOT_NONE; /* its slot has the low word only */
     }
-    unsigned reg = high ? ctx->reg_hi[val] : ctx->reg_lo[val];
+    unsigned reg = high ? ctx->val.reg_hi[val] : ctx->val.reg_lo[val];
     if (reg) {
         return reg;
     }
-    if (ctx->slot_off[val] == SLOT_NONE) {
+    if (ctx->val.slot_off[val] == SLOT_NONE) {
         return SLOT_NONE;
     }
-    return LOC_MEM | (ctx->slot_off[val] + (high ? 4U : 0U));
+    return LOC_MEM | (ctx->val.slot_off[val] + (high ? 4U : 0U));
 }
 
 /**
@@ -1104,9 +1191,9 @@ static void move_pair(em_t *ctx, reg_op low, reg_op high)
 static void load_val(em_t *ctx, ir_ref val, unsigned reg_lo, unsigned reg_hi)
 {
     if (val != IR_NIL && is_wide(ty_of(ctx, val)) && !is_narrow(ctx, val) &&
-        ctx->reg_lo[val] && ctx->reg_hi[val]) { /* register pair */
-        move_pair(ctx, (reg_op){ .dst = reg_lo, .src = ctx->reg_lo[val] },
-                  (reg_op){ .dst = reg_hi, .src = ctx->reg_hi[val] });
+        ctx->val.reg_lo[val] && ctx->val.reg_hi[val]) { /* register pair */
+        move_pair(ctx, (reg_op){ .dst = reg_lo, .src = ctx->val.reg_lo[val] },
+                  (reg_op){ .dst = reg_hi, .src = ctx->val.reg_hi[val] });
         return;
     }
     mv(ctx, reg_lo, rd_lo(ctx, val, reg_lo));
@@ -1128,21 +1215,22 @@ static void load_val(em_t *ctx, ir_ref val, unsigned reg_lo, unsigned reg_hi)
 static void store_val(em_t *ctx, ir_ref ref, unsigned reg_lo, unsigned reg_hi)
 {
     int wide = is_wide(ty_of(ctx, ref)) && !is_narrow(ctx, ref);
-    if (ctx->reg_lo[ref]) {
+    if (ctx->val.reg_lo[ref]) {
         if (wide) {
-            move_pair(ctx, (reg_op){ .dst = ctx->reg_lo[ref], .src = reg_lo },
-                      (reg_op){ .dst = ctx->reg_hi[ref], .src = reg_hi });
+            move_pair(ctx,
+                      (reg_op){ .dst = ctx->val.reg_lo[ref], .src = reg_lo },
+                      (reg_op){ .dst = ctx->val.reg_hi[ref], .src = reg_hi });
         } else {
-            mv(ctx, ctx->reg_lo[ref], reg_lo);
+            mv(ctx, ctx->val.reg_lo[ref], reg_lo);
         }
         return;
     }
-    if (ctx->slot_off[ref] == SLOT_NONE) {
+    if (ctx->val.slot_off[ref] == SLOT_NONE) {
         return; /* never used */
     }
-    sw_at(ctx, reg_lo, RV_SP, ctx->slot_off[ref]);
+    sw_at(ctx, reg_lo, RV_SP, ctx->val.slot_off[ref]);
     if (wide) {
-        sw_at(ctx, reg_hi, RV_SP, ctx->slot_off[ref] + 4U);
+        sw_at(ctx, reg_hi, RV_SP, ctx->val.slot_off[ref] + 4U);
     }
 }
 
@@ -1157,7 +1245,7 @@ static void store_val(em_t *ctx, ir_ref ref, unsigned reg_lo, unsigned reg_hi)
  */
 static unsigned wr_lo(em_t *ctx, ir_ref ref)
 {
-    return ctx->reg_lo[ref] ? ctx->reg_lo[ref] : RES_LO;
+    return ctx->val.reg_lo[ref] ? ctx->val.reg_lo[ref] : RES_LO;
 }
 
 /**
@@ -1171,7 +1259,7 @@ static unsigned wr_lo(em_t *ctx, ir_ref ref)
  */
 static unsigned wr_hi(em_t *ctx, ir_ref ref)
 {
-    return ctx->reg_hi[ref] ? ctx->reg_hi[ref] : RES_HI;
+    return ctx->val.reg_hi[ref] ? ctx->val.reg_hi[ref] : RES_HI;
 }
 
 /**
@@ -1185,7 +1273,7 @@ static unsigned wr_hi(em_t *ctx, ir_ref ref)
  */
 static void wr_done(em_t *ctx, ir_ref ref, unsigned reg_lo, unsigned reg_hi)
 {
-    if (!ctx->reg_lo[ref]) {
+    if (!ctx->val.reg_lo[ref]) {
         store_val(ctx, ref, reg_lo, reg_hi);
     }
 }
@@ -1342,8 +1430,8 @@ static int clobbers_regs(void *ctx, ir_ref ref)
  */
 static void count_use(em_t *ctx, ir_ref val)
 {
-    if (val != IR_NIL && ctx->flags[val] < 2U) {
-        ctx->flags[val]++;
+    if (val != IR_NIL && ctx->val.flags[val] < 2U) {
+        ctx->val.flags[val]++;
     }
 }
 
@@ -1390,7 +1478,7 @@ static int fusable_cmp(const em_t *ctx, ir_insn insn)
 }
 
 /**
- * count_uses() - Count the uses of every value and the calls.
+ * count_uses() - Count the uses of every value.
  * @ctx: Emitter state.
  */
 static void count_uses(em_t *ctx)
@@ -1410,7 +1498,6 @@ static void count_uses(em_t *ctx)
         FOR_EACH_INSN(func, blk, i)
         {
             count_operand_uses(ctx, i);
-            ctx->ncalls += (uint32_t)clobbers_regs(ctx, i);
         }
     }
 }
@@ -1436,7 +1523,7 @@ static int hi_zero(em_t *ctx, ir_ref ref)
         return (val >> WORD_BITS) == 0U;
     }
     return ir_op(ctx->f->insn[ref]) == IR_OP_CONST32 ||
-           (ctx->flags[ref] & HI_ZERO) != 0;
+           (ctx->val.flags[ref] & HI_ZERO) != 0;
 }
 
 /**
@@ -1492,9 +1579,9 @@ static int narrow_rule(em_t *ctx, ir_ref ref)
  */
 static int set_flag(em_t *ctx, ir_ref ref, uint8_t flag, int set)
 {
-    uint8_t old = ctx->flags[ref];
-    ctx->flags[ref] = set ? (uint8_t)(old | flag) : (uint8_t)(old & ~flag);
-    return ctx->flags[ref] != old;
+    uint8_t old = ctx->val.flags[ref];
+    ctx->val.flags[ref] = set ? (uint8_t)(old | flag) : (uint8_t)(old & ~flag);
+    return ctx->val.flags[ref] != old;
 }
 
 /* find_narrow(): every i64 phi starts narrow; returns 1 if there is one */
@@ -1580,15 +1667,15 @@ static void find_narrow(em_t *ctx)
         }
         if (!changed || !any) {
             for (uint32_t i = 0; i < ir_nslots(func); i++) {
-                if (ctx->flags[i] & HI_ZERO) {
-                    ctx->flags[i] |= RA_NARROW;
+                if (ctx->val.flags[i] & HI_ZERO) {
+                    ctx->val.flags[i] |= RA_NARROW;
                 }
             }
             return; /* stable, or nothing was ever narrow */
         }
     }
     for (uint32_t i = 0; i < ir_nslots(func); i++) {
-        ctx->flags[i] &= (uint8_t)~HI_ZERO;
+        ctx->val.flags[i] &= (uint8_t)~HI_ZERO;
     }
 }
 
@@ -1643,7 +1730,7 @@ static int hi_uses(em_t *ctx, ir_ref ref)
     ir_insn insn = ctx->f->insn[ref];
     unsigned opcode = ir_op(insn);
     unsigned mask = ir_op_vmask(opcode);
-    int own = ir_ty(insn) == IR_T_I64 && (ctx->flags[ref] & HI_USED) != 0;
+    int own = ir_ty(insn) == IR_T_I64 && (ctx->val.flags[ref] & HI_USED) != 0;
     int used_a = 1;
     int used_b = 1;
     switch (opcode) {
@@ -1734,7 +1821,7 @@ static int dead_hi_block(em_t *ctx, ir_blk blk, ir_ref *list)
     }
     FOR_EACH_PHI(func, blk, phi)
     {
-        int own = (ctx->flags[phi] & HI_USED) != 0;
+        int own = (ctx->val.flags[phi] & HI_USED) != 0;
         for (unsigned idx = 0; idx < block->npreds; idx++) {
             ir_ref arg =
                 ir_phi_arg(func, (ir_phi_slot){ .phi = phi, .pred = idx });
@@ -1789,8 +1876,9 @@ static wasmc_err_t find_dead_hi(em_t *ctx)
     }
     ir_scratch_release(func, mark);
     for (uint32_t i = 0; i < ir_nslots(func); i++) {
-        if (!(ctx->flags[i] & HI_USED) && ir_ty(func->insn[i]) == IR_T_I64) {
-            ctx->flags[i] |= RA_NARROW;
+        if (!(ctx->val.flags[i] & HI_USED) &&
+            ir_ty(func->insn[i]) == IR_T_I64) {
+            ctx->val.flags[i] |= RA_NARROW;
         }
     }
     return WASMC_OK;
@@ -1824,9 +1912,10 @@ static uint32_t phi_words(const ir_func *func, ir_blk blk)
  */
 static void fold_into_br_if(em_t *ctx, ir_insn insn, ir_ref last)
 {
-    if (last != IR_NIL && ir_a(insn) == last && (ctx->flags[last] & 3U) == 1U &&
+    if (last != IR_NIL && ir_a(insn) == last &&
+        (ctx->val.flags[last] & 3U) == 1U &&
         fusable_cmp(ctx, ctx->f->insn[last])) {
-        ctx->flags[last] |= RA_FOLDED;
+        ctx->val.flags[last] |= RA_FOLDED;
     }
 }
 
@@ -1880,13 +1969,13 @@ static wasmc_err_t scan_block(em_t *ctx, ir_blk blk, uint32_t *out_args)
             last = i;
         }
         if (in_range(opcode, IR_OP_LOAD, IR_OP_MEM_GROW)) {
-            ctx->uses_mem = 1; /* loads, stores, memory.size/grow */
+            ctx->mem.used = 1; /* loads, stores, memory.size/grow */
         }
         if (in_range(opcode, IR_OP_LOAD, IR_OP_STORE32) &&
-            !is_const_ref(ctx, ir_a(insn))) { /* em_t.bound_adj */
+            !is_const_ref(ctx, ir_a(insn))) { /* em_t.mem.bound_adj */
             const uint64_t last_byte = access_last(ctx, i);
-            ctx->last3 += last_byte == 3U;
-            ctx->last0 += last_byte == 0U;
+            ctx->mem.last3 += last_byte == 3U;
+            ctx->mem.last0 += last_byte == 0U;
         }
         if (opcode == IR_OP_CALL || opcode == IR_OP_CALL_INDIRECT) {
             wdec_functype_t ftype;
@@ -1917,7 +2006,7 @@ static wasmc_err_t scan_block(em_t *ctx, ir_blk blk, uint32_t *out_args)
 static wasmc_err_t scan_func(em_t *ctx)
 {
     ir_func *func = ctx->f;
-    memset(ctx->flags, 0, ir_nslots(func));
+    memset(ctx->val.flags, 0, ir_nslots(func));
     count_uses(ctx);
     find_narrow(ctx); /* after count_uses: RA_NARROW is above the counts */
     wasmc_err_t err = find_dead_hi(ctx);
@@ -1926,19 +2015,19 @@ static wasmc_err_t scan_func(em_t *ctx)
     }
 
     uint32_t out_args = 0;
-    ctx->max_moves = 2U * ctx->ft.param_count; /* emit_params() */
+    ctx->copy.max = 2U * ctx->ft.param_count; /* emit_params() */
     for (unsigned k = 0; k < func->nlayout; k++) {
         ir_blk blk = func->layout[k];
         uint32_t words = phi_words(func, blk);
-        if (words > ctx->max_moves) {
-            ctx->max_moves = words;
+        if (words > ctx->copy.max) {
+            ctx->copy.max = words;
         }
         err = scan_block(ctx, blk, &out_args);
         if (err) {
             return err;
         }
     }
-    ctx->out_args = align_up(out_args, sizeof(uint64_t));
+    ctx->frame.out_args = align_up(out_args, sizeof(uint64_t));
     return WASMC_OK;
 }
 
@@ -2090,49 +2179,50 @@ static wasmc_err_t layout_frame(em_t *ctx)
 {
     ir_func *func = ctx->f;
     ra_target target = {
-        .callee = ctx->stress_regs ? stress_callee_regs : callee_regs,
-        .ncallee = (unsigned)(ctx->stress_regs ? ARRAY_LEN(stress_callee_regs) :
-                                                 ARRAY_LEN(callee_regs)) -
-                   (ctx->uses_mem ? PINNED_MEM_REGS : 0U),
-        .caller = ctx->stress_regs ? stress_caller_regs : caller_regs,
+        .callee = ctx->opt.stress_regs ? stress_callee_regs : callee_regs,
+        .ncallee = (unsigned)(ctx->opt.stress_regs ?
+                                  ARRAY_LEN(stress_callee_regs) :
+                                  ARRAY_LEN(callee_regs)) -
+                   (ctx->mem.used ? PINNED_MEM_REGS : 0U),
+        .caller = ctx->opt.stress_regs ? stress_caller_regs : caller_regs,
         .ncaller = ARRAY_LEN(caller_regs),
         .is_call = clobbers_regs,
         .may_reuse = may_reuse,
         .scratch = scratch_regs,
         .ctx = ctx,
-        .flags = ctx->flags,
+        .flags = ctx->val.flags,
     };
     ra_result res;
     wasmc_err_t err = ra_run(func, &target, &res);
     if (err) {
         return err;
     }
-    ctx->reg_lo = res.reg_lo;
-    ctx->reg_hi = res.reg_hi;
-    ctx->slot_off = res.slot_off;
+    ctx->val.reg_lo = res.reg_lo;
+    ctx->val.reg_hi = res.reg_hi;
+    ctx->val.slot_off = res.slot_off;
     for (uint32_t i = 0; i < ir_nslots(func); i++) {
-        if (ctx->slot_off[i] != SLOT_NONE) {
-            ctx->slot_off[i] += ctx->out_args;
+        if (ctx->val.slot_off[i] != SLOT_NONE) {
+            ctx->val.slot_off[i] += ctx->frame.out_args;
         }
     }
     /* above the spill slots, which are used far more often and keep their
      * small offsets (c.lwsp/c.swsp reach 252) */
-    ctx->env_off = ctx->out_args + res.spill_bytes;
+    ctx->frame.env_off = ctx->frame.out_args + res.spill_bytes;
 
-    ctx->nsaved = 0;
-    ctx->saved[ctx->nsaved++] = RV_S2;
-    if (ctx->uses_mem) {
-        ctx->saved[ctx->nsaved++] = RV_S3;
-        ctx->saved[ctx->nsaved++] = RV_S4;
+    ctx->frame.nsaved = 0;
+    ctx->frame.saved[ctx->frame.nsaved++] = RV_S2;
+    if (ctx->mem.used) {
+        ctx->frame.saved[ctx->frame.nsaved++] = RV_S3;
+        ctx->frame.saved[ctx->frame.nsaved++] = RV_S4;
     }
     for (unsigned k = 0; k < target.ncallee; k++) {
         if (res.used_regs & (1U << target.callee[k])) {
-            ctx->saved[ctx->nsaved++] = target.callee[k];
+            ctx->frame.saved[ctx->frame.nsaved++] = target.callee[k];
         }
     }
-    ctx->frame =
-        align_up(ctx->env_off + 4U + res.spill_bytes + 4U + (4U * ctx->nsaved),
-                 STACK_ALIGN);
+    ctx->frame.size = align_up(ctx->frame.env_off + 4U + res.spill_bytes + 4U +
+                                   (4U * ctx->frame.nsaved),
+                               STACK_ALIGN);
     return WASMC_OK;
 }
 
@@ -2148,8 +2238,8 @@ static void load_mem_regs(em_t *ctx)
 {
     lw_at(ctx, RV_S3, RV_S2, WAMR_INST_MEM_DATA);
     lw_at(ctx, RV_S4, RV_S2,
-          ctx->bound_adj ? WAMR_INST_MEM_BOUND_CHECK_4BYTES :
-                           WAMR_INST_MEM_BOUND_CHECK_1BYTE);
+          ctx->mem.bound_adj ? WAMR_INST_MEM_BOUND_CHECK_4BYTES :
+                               WAMR_INST_MEM_BOUND_CHECK_1BYTE);
 }
 
 /**
@@ -2161,7 +2251,7 @@ static void load_mem_regs(em_t *ctx)
  */
 static void reload_mem(em_t *ctx)
 {
-    if (ctx->uses_mem && ctx->w->has_mem_grow) {
+    if (ctx->mem.used && ctx->w->has_mem_grow) {
         load_mem_regs(ctx);
     }
 }
@@ -2173,11 +2263,11 @@ static void reload_mem(em_t *ctx)
  */
 static void frame_regs(em_t *ctx, itype_fn encode)
 {
-    mem_word(ctx, encode, RV_RA, RV_SP, ctx->frame - 4U);
-    for (unsigned k = 0; k < ctx->nsaved; k++) {
+    mem_word(ctx, encode, RV_RA, RV_SP, ctx->frame.size - 4U);
+    for (unsigned k = 0; k < ctx->frame.nsaved; k++) {
         /* below ra, one word each */
-        mem_word(ctx, encode, ctx->saved[k], RV_SP,
-                 ctx->frame - (4U * (k + 2U)));
+        mem_word(ctx, encode, ctx->frame.saved[k], RV_SP,
+                 ctx->frame.size - (4U * (k + 2U)));
     }
 }
 
@@ -2197,18 +2287,18 @@ static void prologue(em_t *ctx)
      * trap 11 with a tail call (no frame yet): the caller sees the
      * exception after the call returns. */
     emit(ctx, rv_lw(RV_T0, RV_A0, WAMR_EXEC_ENV_NATIVE_STACK_BOUNDARY));
-    sub_k(ctx, RV_T1, RV_SP, ctx->frame, RV_T1);
+    sub_k(ctx, RV_T1, RV_SP, ctx->frame.size, RV_T1);
     uint32_t no_overflow = fwd_br(ctx, rv_bgeu(RV_T1, RV_T0, 0));
     emit(ctx, rv_lw(RV_A0, RV_A0, WAMR_EXEC_ENV_MODULE_INST));
     emit(ctx, rv_addi(RV_A1, RV_ZERO, WAMR_EXCE_NATIVE_STACK_OVERFLOW));
     call_sym(ctx, WAMR_SYM_SET_EXCEPTION_WITH_ID, true);
     bind_br(ctx, no_overflow);
 
-    sub_k(ctx, RV_SP, RV_SP, ctx->frame, RV_T0);
+    sub_k(ctx, RV_SP, RV_SP, ctx->frame.size, RV_T0);
     frame_regs(ctx, rv_sw);
-    sw_at(ctx, RV_A0, RV_SP, ctx->env_off);
+    sw_at(ctx, RV_A0, RV_SP, ctx->frame.env_off);
     emit(ctx, rv_lw(RV_S2, RV_A0, WAMR_EXEC_ENV_MODULE_INST));
-    if (ctx->uses_mem) {
+    if (ctx->mem.used) {
         load_mem_regs(ctx);
     }
 }
@@ -2220,7 +2310,7 @@ static void prologue(em_t *ctx)
 static void epilogue(em_t *ctx)
 {
     frame_regs(ctx, rv_lw);
-    add_k(ctx, RV_SP, RV_SP, ctx->frame, RV_T0);
+    add_k(ctx, RV_SP, RV_SP, ctx->frame.size, RV_T0);
     emit(ctx, rv_ret());
 }
 
@@ -2292,7 +2382,7 @@ static void emit_move(em_t *ctx, const pmove_t *move)
  * @ctx: Emitter state.
  * @edge: The edge.
  *
- * Fills ctx->moves with one move per word that changes location.
+ * Fills ctx->copy.moves with one move per word that changes location.
  *
  * Return: The number of moves, 0 on error.
  */
@@ -2325,11 +2415,11 @@ static uint32_t edge_moves(em_t *ctx, cfg_edge edge)
                     continue;
                 }
             }
-            if (count >= ctx->max_moves) {
+            if (count >= ctx->copy.max) {
                 fail(ctx, WASMC_ERR_IR_STATE);
                 return 0;
             }
-            ctx->moves[count++] = move;
+            ctx->copy.moves[count++] = move;
         }
     }
     return count;
@@ -2360,7 +2450,7 @@ static int dst_pending_read(const pmove_t *moves, uint32_t n,
 /**
  * parallel_copy() - Emit the collected moves as a parallel copy.
  * @ctx: Emitter state.
- * @n: Number of moves in c->moves.
+ * @n: Number of moves in ctx->copy.moves.
  *
  * A move is emitted once no pending move still reads its destination; a cycle
  * is broken by saving one destination in t0 and letting its readers read t0.
@@ -2376,7 +2466,7 @@ static int dst_pending_read(const pmove_t *moves, uint32_t n,
  */
 static void parallel_copy(em_t *ctx, uint32_t n)
 {
-    pmove_t *moves = ctx->moves;
+    pmove_t *moves = ctx->copy.moves;
     for (uint32_t left = n; left;) {
         int progress = 0;
         for (uint32_t idx = 0; idx < n; idx++) {
@@ -3753,9 +3843,9 @@ static int bounds_check(em_t *ctx, unsigned addr, uint64_t offset)
         emit(ctx, rv_lw(RV_T5, RV_S2, WAMR_INST_MEM_CUR_PAGE_COUNT));
         br_trap(ctx, rv_beq(RV_T5, RV_ZERO, rv_skip(1)), oob);
     }
-    /* s4 = bound - adj (bound = size - 1, ctx->bound_adj): the common
+    /* s4 = bound - adj (bound = size - 1, ctx->mem.bound_adj): the common
      * 4-byte access at offset 0 needs no addi */
-    const uint32_t adj = ctx->bound_adj;
+    const uint32_t adj = ctx->mem.bound_adj;
     if (offset == adj) {
         br_trap(ctx, rv_bltu(RV_S4, addr, rv_skip(1)), oob);
     } else if (offset < adj) {
@@ -3824,7 +3914,7 @@ static uint32_t const_address(em_t *ctx, mem_access access, uint32_t cval,
 {
     const uint64_t eff = (uint64_t)cval + access.offset;
     const uint64_t last = eff + access.size - 1U;
-    if (ctx->bounds &&
+    if (ctx->opt.bounds &&
         (ctx->w->init_pages_zero || last > ctx->w->mem_bound_min)) {
         return SLOT_NONE;
     }
@@ -3857,7 +3947,7 @@ static int addr_in_place(const em_t *ctx, mem_access access, unsigned addr_reg)
     if (addr_reg == RV_ZERO || access.value == access.addr) {
         return 0;
     }
-    return addr_reg == RV_T0 || (ctx->flags[access.ref] & RA_LAST_A) != 0;
+    return addr_reg == RV_T0 || (ctx->val.flags[access.ref] & RA_LAST_A) != 0;
 }
 
 /**
@@ -3876,8 +3966,9 @@ static int addr_in_place(const em_t *ctx, mem_access access, unsigned addr_reg)
  */
 static int checked_covers(const em_t *ctx, ir_ref addr, uint64_t last)
 {
-    for (unsigned idx = 0; idx < ctx->nchecked; idx++) {
-        if (ctx->checked[idx].addr == addr && ctx->checked[idx].last >= last) {
+    for (unsigned idx = 0; idx < ctx->checked.count; idx++) {
+        if (ctx->checked.ent[idx].addr == addr &&
+            ctx->checked.ent[idx].last >= last) {
             return 1;
         }
     }
@@ -3898,21 +3989,21 @@ static int checked_covers(const em_t *ctx, ir_ref addr, uint64_t last)
 static void checked_note(em_t *ctx, ir_ref addr, uint64_t last)
 {
     unsigned idx = 0;
-    while (idx < ctx->nchecked && ctx->checked[idx].addr != addr) {
+    while (idx < ctx->checked.count && ctx->checked.ent[idx].addr != addr) {
         idx++;
     }
-    if (idx == ctx->nchecked) {
-        if (ctx->nchecked < NCHECKED) {
-            ctx->nchecked++;
+    if (idx == ctx->checked.count) {
+        if (ctx->checked.count < NCHECKED) {
+            ctx->checked.count++;
         } else {
-            idx = ctx->checked_next;
-            ctx->checked_next = (ctx->checked_next + 1U) % NCHECKED;
+            idx = ctx->checked.next;
+            ctx->checked.next = (ctx->checked.next + 1U) % NCHECKED;
         }
-        ctx->checked[idx].addr = addr;
-        ctx->checked[idx].last = 0;
+        ctx->checked.ent[idx].addr = addr;
+        ctx->checked.ent[idx].last = 0;
     }
-    if (last > ctx->checked[idx].last) {
-        ctx->checked[idx].last = (uint32_t)last;
+    if (last > ctx->checked.ent[idx].last) {
+        ctx->checked.ent[idx].last = (uint32_t)last;
     }
 }
 
@@ -3936,7 +4027,7 @@ static void checked_note(em_t *ctx, ir_ref addr, uint64_t last)
 static uint64_t hoisted_last(em_t *ctx, mem_access access, uint64_t last)
 {
     const ir_func *func = ctx->f;
-    const ir_block *block = &func->blocks[ctx->cur];
+    const ir_block *block = &func->blocks[ctx->blocks.cur];
     for (ir_ref ref = access.ref + (ir_ref)ir_insn_len(func->insn[access.ref]);
          ref < block->end; ref += (ir_ref)ir_insn_len(func->insn[ref])) {
         const ir_insn insn = func->insn[ref];
@@ -3991,7 +4082,7 @@ static uint32_t mem_address(em_t *ctx, mem_access access, unsigned *base)
     }
     unsigned addr_reg = rd_lo(ctx, addr, RV_T0);
     const uint64_t last = (uint64_t)off + nbytes - 1U;
-    if (ctx->bounds && !checked_covers(ctx, addr, last)) {
+    if (ctx->opt.bounds && !checked_covers(ctx, addr, last)) {
         const uint64_t hoisted = hoisted_last(ctx, access, last);
         if (!bounds_check(ctx, addr_reg, hoisted)) {
             return SLOT_NONE;
@@ -4140,7 +4231,7 @@ static void emit_global(em_t *ctx, ir_ref ref)
     }
     ir_ref val = ir_a(insn);
     unsigned src = rd_lo(ctx, val, RV_T0);
-    if (ctx->aux_check && idx == ctx->w->aux_stack_global) {
+    if (ctx->opt.aux_check && idx == ctx->w->aux_stack_global) {
         /* aux stack check (aotfmt.tex "Auxiliary stack"): trap 13 if the
          * new stack pointer is <= the boundary, 14 if above the bottom */
         load_exec_env(ctx, RV_T3);
@@ -4218,8 +4309,8 @@ static int callee_type(em_t *ctx, ir_insn insn, wdec_functype_t *ftype)
 static void check_exception(em_t *ctx)
 {
     emit(ctx, rv_lbu(RV_T0, RV_S2, WAMR_INST_CUR_EXCEPTION));
-    cond_jump(ctx, rv_bne(RV_T0, RV_ZERO, rv_skip(1)), &ctx->ret0,
-              fwd_bound_off(ctx, ctx->dry_ret0));
+    cond_jump(ctx, rv_bne(RV_T0, RV_ZERO, rv_skip(1)), &ctx->lbl.ret0,
+              fwd_bound_off(ctx, ctx->dry.ret0));
 }
 
 /**
@@ -4305,8 +4396,8 @@ static void finish_argv_call(em_t *ctx, ir_ref ref,
                              const wdec_functype_t *ftype)
 {
     emit(ctx, rv_andi(RV_A0, RV_A0, UINT8_MAX));
-    cond_jump(ctx, rv_beq(RV_A0, RV_ZERO, rv_skip(1)), &ctx->ret0,
-              fwd_bound_off(ctx, ctx->dry_ret0));
+    cond_jump(ctx, rv_beq(RV_A0, RV_ZERO, rv_skip(1)), &ctx->lbl.ret0,
+              fwd_bound_off(ctx, ctx->dry.ret0));
     if (ftype->result_count) {
         load_exec_env(ctx, RV_T5);
         emit(ctx, rv_lw(RV_T5, RV_T5, WAMR_EXEC_ENV_ARGV_BUF));
@@ -4460,7 +4551,7 @@ static void emit_call_indirect(em_t *ctx, ir_ref ref)
 /* ------------------------------------------------------------------------ */
 
 /**
- * emit_return() - Emit the return that ends block ctx->cur.
+ * emit_return() - Emit the return that ends block ctx->blocks.cur.
  * @ctx: Emitter state.
  * @ref: Reference of the return.
  *
@@ -4473,14 +4564,14 @@ static void emit_return(em_t *ctx, ir_ref ref)
     if (ir_a(insn) != IR_NIL) {
         load_val(ctx, ir_a(insn), RV_A0, RV_A1);
     }
-    if (ctx->next != IR_NIL) {
-        aotw_jump_c(ctx->w, &ctx->ret, RV_ZERO,
-                    fwd_bound_off(ctx, ctx->dry_ret) <= RVC_CJ_REACH);
+    if (ctx->blocks.next != IR_NIL) {
+        aotw_jump_c(ctx->w, &ctx->lbl.ret, RV_ZERO,
+                    fwd_bound_off(ctx, ctx->dry.ret) <= RVC_CJ_REACH);
         block_ends(ctx);
         return;
     }
-    note_dry(ctx, &ctx->dry_ret);
-    bind(ctx, &ctx->ret);
+    note_dry(ctx, &ctx->dry.ret);
+    bind(ctx, &ctx->lbl.ret);
     epilogue(ctx);
     block_ends(ctx);
 }
@@ -4496,9 +4587,9 @@ static void emit_return(em_t *ctx, ir_ref ref)
  */
 static ir_blk jump_target(em_t *ctx, ir_blk blk)
 {
-    for (unsigned count = 0; ctx->thread[blk] != blk && count < ctx->f->nblocks;
-         count++) {
-        blk = ctx->thread[blk];
+    for (unsigned count = 0;
+         ctx->blocks.thread[blk] != blk && count < ctx->f->nblocks; count++) {
+        blk = ctx->blocks.thread[blk];
     }
     return blk;
 }
@@ -4512,7 +4603,7 @@ static ir_blk jump_target(em_t *ctx, ir_blk blk)
  */
 static uint32_t *blk_chain(em_t *ctx, ir_blk blk)
 {
-    return &ctx->blk[jump_target(ctx, blk)];
+    return &ctx->lbl.blk[jump_target(ctx, blk)];
 }
 
 /**
@@ -4529,7 +4620,7 @@ static void goto_block(em_t *ctx, ir_blk from, ir_blk dest, ir_blk next)
     edge_copies(ctx, (cfg_edge){ .from = from, .to = dest });
     ir_blk target = jump_target(ctx, dest);
     if (dest != next && target != next) {
-        aotw_jump_c(ctx->w, &ctx->blk[target], RV_ZERO,
+        aotw_jump_c(ctx->w, &ctx->lbl.blk[target], RV_ZERO,
                     fwd_bound(ctx, target) <= RVC_CJ_REACH);
         block_ends(ctx);
     }
@@ -4547,7 +4638,7 @@ static void goto_block(em_t *ctx, ir_blk from, ir_blk dest, ir_blk next)
  */
 static uint32_t cond_branch(em_t *ctx, ir_ref val)
 {
-    if (val == IR_NIL || !(ctx->flags[val] & RA_FOLDED)) {
+    if (val == IR_NIL || !(ctx->val.flags[val] & RA_FOLDED)) {
         return rv_bne(rd_lo(ctx, val, RV_T0), RV_ZERO, rv_skip(1));
     }
     ir_insn insn = ctx->f->insn[val];
@@ -4590,7 +4681,7 @@ static ir_blk ifstub_target(em_t *ctx, ir_blk blk)
 }
 
 /**
- * emit_br_if() - Emit the br_if that ends block ctx->cur.
+ * emit_br_if() - Emit the br_if that ends block ctx->blocks.cur.
  * @ctx: Emitter state.
  * @ref: Reference of the br_if.
  *
@@ -4599,8 +4690,8 @@ static ir_blk ifstub_target(em_t *ctx, ir_blk blk)
  */
 static void emit_br_if(em_t *ctx, ir_ref ref)
 {
-    const ir_blk cur = ctx->cur;
-    const ir_blk next = ctx->next;
+    const ir_blk cur = ctx->blocks.cur;
+    const ir_blk next = ctx->blocks.next;
     ir_insn insn = ctx->f->insn[ref];
     ir_blk taken = ir_b(insn);
     const cfg_edge taken_edge = { .from = cur, .to = taken };
@@ -4619,8 +4710,8 @@ static void emit_br_if(em_t *ctx, ir_ref ref)
         other = ir_b(insn);
     }
     if (needs_copies(ctx, taken_edge)) {
-        cond_jump(ctx, branch, &ctx->ifstub[cur],
-                  fwd_bound_off(ctx, ctx->dry_ifstub[cur]));
+        cond_jump(ctx, branch, &ctx->lbl.ifstub[cur],
+                  fwd_bound_off(ctx, ctx->dry.ifstub[cur]));
     } else {
         cond_jump(ctx, branch, blk_chain(ctx, taken),
                   fwd_bound(ctx, jump_target(ctx, taken)));
@@ -4639,12 +4730,12 @@ static void emit_br_if(em_t *ctx, ir_ref ref)
 static uint32_t *table_chain(em_t *ctx, ir_blk cur, ir_blk target)
 {
     return needs_copies(ctx, (cfg_edge){ .from = cur, .to = target }) ?
-               &ctx->edge_stub[target] :
+               &ctx->lbl.edge_stub[target] :
                blk_chain(ctx, target);
 }
 
 /**
- * emit_br_table() - Emit the br_table that ends block ctx->cur.
+ * emit_br_table() - Emit the br_table that ends block ctx->blocks.cur.
  * @ctx: Emitter state.
  * @ref: Reference of the br_table.
  *
@@ -4653,7 +4744,7 @@ static uint32_t *table_chain(em_t *ctx, ir_blk cur, ir_blk target)
  */
 static void emit_br_table(em_t *ctx, ir_ref ref)
 {
-    const ir_blk cur = ctx->cur;
+    const ir_blk cur = ctx->blocks.cur;
     ir_insn insn = ctx->f->insn[ref];
     ir_func *func = ctx->f;
     unsigned count = (unsigned)ir_c(insn) + 1U; /* targets, default last */
@@ -4678,13 +4769,13 @@ static void emit_br_table(em_t *ctx, ir_ref ref)
     for (unsigned k = 0; k < count; k++) {
         ir_blk target = ir_succ(func, cur, k);
         if (needs_copies(ctx, (cfg_edge){ .from = cur, .to = target }) &&
-            chain_pending(ctx->edge_stub[target])) {
-            bind(ctx, &ctx->edge_stub[target]);
+            chain_pending(ctx->lbl.edge_stub[target])) {
+            bind(ctx, &ctx->lbl.edge_stub[target]);
             goto_block(ctx, cur, target, IR_NIL);
         }
     }
     for (unsigned k = 0; k < count; k++) {
-        aotw_chain_init(&ctx->edge_stub[ir_succ(func, cur, k)]);
+        aotw_chain_init(&ctx->lbl.edge_stub[ir_succ(func, cur, k)]);
     }
     block_ends(ctx); /* after a jal of the table or of a copy stub */
 }
@@ -4704,7 +4795,7 @@ static uint32_t param_source(const em_t *ctx, place_t place, bool high)
     if (reg >= 0) {
         return (uint32_t)reg;
     }
-    return LOC_MEM | (ctx->frame + (high ? place.stk_hi : place.stk_lo));
+    return LOC_MEM | (ctx->frame.size + (high ? place.stk_hi : place.stk_lo));
 }
 
 /**
@@ -4723,8 +4814,8 @@ static void emit_params(em_t *ctx)
 {
     const ir_func *func = ctx->f;
     uint32_t count = 0;
-    for (ir_ref ref = func->blocks[ctx->cur].first;
-         ref < func->blocks[ctx->cur].end &&
+    for (ir_ref ref = func->blocks[ctx->blocks.cur].first;
+         ref < func->blocks[ctx->blocks.cur].end &&
          ir_op(func->insn[ref]) == IR_OP_PARAM;
          ref += (ir_ref)ir_insn_len(func->insn[ref])) {
         const ir_insn insn = func->insn[ref];
@@ -4742,18 +4833,18 @@ static void emit_params(em_t *ctx)
             if (move.src == move.dst) {
                 continue;
             }
-            if (count >= ctx->max_moves) {
+            if (count >= ctx->copy.max) {
                 fail(ctx, WASMC_ERR_IR_STATE);
                 return;
             }
-            ctx->moves[count++] = move;
+            ctx->copy.moves[count++] = move;
         }
     }
     parallel_copy(ctx, count);
 }
 
 /**
- * emit_insn() - Emit one instruction of block ctx->cur.
+ * emit_insn() - Emit one instruction of block ctx->blocks.cur.
  * @ctx: Emitter state.
  * @ref: Reference of the instruction.
  *
@@ -4763,14 +4854,14 @@ static void emit_insn(em_t *ctx, ir_ref ref)
 {
     ir_insn insn = ctx->f->insn[ref];
     unsigned opcode = ir_op(insn);
-    if (!emits_code(opcode) || (ctx->flags[ref] & RA_FOLDED)) {
+    if (!emits_code(opcode) || (ctx->val.flags[ref] & RA_FOLDED)) {
         return; /* a folded comparison is emitted by its br_if */
     }
     switch (opcode) {
     case IR_OP_PARAM:
-        if (!ctx->params_done) { /* all of them at the first one */
+        if (!ctx->copy.params_done) { /* all of them at the first one */
             emit_params(ctx);
-            ctx->params_done = 1;
+            ctx->copy.params_done = 1;
         }
         return;
     case IR_OP_SELECT:
@@ -4794,7 +4885,7 @@ static void emit_insn(em_t *ctx, ir_ref ref)
         emit_call_indirect(ctx, ref);
         return;
     case IR_OP_BR:
-        goto_block(ctx, ctx->cur, ir_b(insn), ctx->next);
+        goto_block(ctx, ctx->blocks.cur, ir_b(insn), ctx->blocks.next);
         return;
     case IR_OP_BR_IF:
         emit_br_if(ctx, ref);
@@ -4841,44 +4932,44 @@ static void emit_trailer(em_t *ctx)
     ir_func *func = ctx->f;
     for (unsigned k = 0; k < func->nlayout; k++) {
         ir_blk blk = func->layout[k];
-        if (ctx->ifstub[blk] != AOTW_CHAIN_EMPTY) {
-            note_dry(ctx, &ctx->dry_ifstub[blk]);
-            bind(ctx, &ctx->ifstub[blk]);
+        if (ctx->lbl.ifstub[blk] != AOTW_CHAIN_EMPTY) {
+            note_dry(ctx, &ctx->dry.ifstub[blk]);
+            bind(ctx, &ctx->lbl.ifstub[blk]);
             goto_block(ctx, blk, ifstub_target(ctx, blk), IR_NIL);
         }
     }
     int any_trap = 0;
     for (unsigned id = 0; id < NTRAPS; id++) {
-        if (ctx->trap[id] != AOTW_CHAIN_EMPTY) {
+        if (ctx->lbl.trap[id] != AOTW_CHAIN_EMPTY) {
             any_trap = 1;
-            note_dry(ctx, &ctx->dry_trap[id]);
-            bind(ctx, &ctx->trap[id]);
+            note_dry(ctx, &ctx->dry.trap[id]);
+            bind(ctx, &ctx->lbl.trap[id]);
             emit(ctx, rv_addi(RV_A1, RV_ZERO, (int32_t)id));
-            aotw_jump_c(ctx->w, &ctx->raise, RV_ZERO,
-                        fwd_bound_off(ctx, ctx->dry_raise) <= RVC_CJ_REACH);
+            aotw_jump_c(ctx->w, &ctx->lbl.raise, RV_ZERO,
+                        fwd_bound_off(ctx, ctx->dry.raise) <= RVC_CJ_REACH);
         }
     }
     if (any_trap) { /* falls into ret0 */
-        note_dry(ctx, &ctx->dry_raise);
-        bind(ctx, &ctx->raise);
+        note_dry(ctx, &ctx->dry.raise);
+        bind(ctx, &ctx->lbl.raise);
         emit(ctx, rv_mv(RV_A0, RV_S2));
         call_rt(ctx, WAMR_SYM_SET_EXCEPTION_WITH_ID);
     }
-    if (any_trap || ctx->ret0 != AOTW_CHAIN_EMPTY) {
-        note_dry(ctx, &ctx->dry_ret0);
-        bind(ctx, &ctx->ret0);
+    if (any_trap || ctx->lbl.ret0 != AOTW_CHAIN_EMPTY) {
+        note_dry(ctx, &ctx->dry.ret0);
+        bind(ctx, &ctx->lbl.ret0);
         emit(ctx, rv_mv(RV_A0, RV_ZERO));
         emit(ctx, rv_mv(RV_A1, RV_ZERO));
-        if (!(ctx->ret &
+        if (!(ctx->lbl.ret &
               AOTW_CHAIN_PENDING)) { /* inline after the last block */
-            aotw_jump_c(ctx->w, &ctx->ret, RV_ZERO, false); /* backward */
+            aotw_jump_c(ctx->w, &ctx->lbl.ret, RV_ZERO, false); /* backward */
             return;
         }
-    } else if (!chain_pending(ctx->ret)) {
+    } else if (!chain_pending(ctx->lbl.ret)) {
         return; /* no jump to a shared epilogue */
     }
-    note_dry(ctx, &ctx->dry_ret);
-    bind(ctx, &ctx->ret);
+    note_dry(ctx, &ctx->dry.ret);
+    bind(ctx, &ctx->lbl.ret);
     epilogue(ctx);
 }
 
@@ -4912,8 +5003,8 @@ static void thread_blocks(em_t *ctx)
 {
     ir_func *func = ctx->f;
     for (unsigned blk_id = 0; blk_id < func->nblocks; blk_id++) {
-        ctx->thread[blk_id] = (uint16_t)blk_id;
-        ctx->skip[blk_id] = 0;
+        ctx->blocks.thread[blk_id] = (uint16_t)blk_id;
+        ctx->blocks.skip[blk_id] = 0;
     }
     for (unsigned k = 0; k < func->nlayout; k++) {
         ir_blk blk_id = func->layout[k];
@@ -4926,14 +5017,15 @@ static void thread_blocks(em_t *ctx)
         ir_blk target = ir_b(func->insn[blk->term]);
         if (target != blk_id &&
             edge_is_nop(ctx, (cfg_edge){ .from = blk_id, .to = target })) {
-            ctx->thread[blk_id] = target;
+            ctx->blocks.thread[blk_id] = target;
         }
     }
     ir_blk nxt = IR_NIL; /* first block with code after the current one */
     for (unsigned k = func->nlayout; k-- > 0;) {
         ir_blk blk_id = func->layout[k];
-        if (ctx->thread[blk_id] != blk_id && ctx->thread[blk_id] == nxt) {
-            ctx->skip[blk_id] = 1;
+        if (ctx->blocks.thread[blk_id] != blk_id &&
+            ctx->blocks.thread[blk_id] == nxt) {
+            ctx->blocks.skip[blk_id] = 1;
         } else {
             nxt = blk_id;
         }
@@ -4953,7 +5045,7 @@ static void thread_blocks(em_t *ctx)
  * and where no jump lands (free), or else behind a jump over them (forced:
  * 4 bytes more and a jump on the path), once TRAP_ISLAND_MIN trap branches
  * in the long form show that the code here has enough checks to pay for
- * it. The real pass replays the islands of the sizing pass (em_t.island),
+ * it. The real pass replays the islands of the sizing pass (em_t.dry.island),
  * so that it is nowhere larger than the sizing pass (fwd_bound()).
  */
 static void trap_island(em_t *ctx, unsigned layout_idx)
@@ -4961,25 +5053,25 @@ static void trap_island(em_t *ctx, unsigned layout_idx)
     const ir_blk blk = ctx->f->layout[layout_idx];
     const ir_blk prev = layout_idx ? ctx->f->layout[layout_idx - 1U] : IR_NIL;
     const uint32_t pos = aotw_code_pos(ctx->w);
-    const int free_here = pos == ctx->dead_pos && pos != ctx->bound_pos;
-    if (ctx->short_br) {
+    const int free_here = pos == ctx->isl.dead_pos && pos != ctx->isl.bound_pos;
+    if (ctx->dry.short_br) {
         return;
     }
-    uint32_t want = ctx->want_traps;
+    uint32_t want = ctx->isl.want;
     int forced = !free_here;
-    if (ctx->replay) { /* the sizing pass's island, or none */
-        want = ctx->island[blk] & ~ISLAND_FORCED;
-        forced = (ctx->island[blk] & ISLAND_FORCED) != 0;
+    if (ctx->dry.replay) { /* the sizing pass's island, or none */
+        want = ctx->dry.island[blk] & ~ISLAND_FORCED;
+        forced = (ctx->dry.island[blk] & ISLAND_FORCED) != 0;
         if (want && !forced && !free_here) {
             fail(ctx, WASMC_ERR_IR_STATE); /* the passes differ */
             return;
         }
     } else {
-        ctx->island[blk] = 0;
-        if (!want || (forced && ctx->long_traps < TRAP_ISLAND_MIN)) {
+        ctx->dry.island[blk] = 0;
+        if (!want || (forced && ctx->isl.nlong < TRAP_ISLAND_MIN)) {
             return;
         }
-        ctx->island[blk] = want | (forced ? ISLAND_FORCED : 0U);
+        ctx->dry.island[blk] = want | (forced ? ISLAND_FORCED : 0U);
     }
     if (!want) {
         return;
@@ -4990,17 +5082,17 @@ static void trap_island(em_t *ctx, unsigned layout_idx)
     }
     for (unsigned id = 0; id < NTRAPS; id++) {
         if (want & (1U << id)) {
-            ctx->near_trap[id] = aotw_code_pos(ctx->w);
+            ctx->isl.near[id] = aotw_code_pos(ctx->w);
             emit(ctx, rv_addi(RV_A1, RV_ZERO, (int32_t)id));
             /* the island is after the previous block's start: the bound
              * from there holds (fwd_bound_from()) */
-            aotw_jump_c(ctx->w, &ctx->raise, RV_ZERO,
-                        fwd_bound_from(ctx, prev, ctx->dry_raise) <=
+            aotw_jump_c(ctx->w, &ctx->lbl.raise, RV_ZERO,
+                        fwd_bound_from(ctx, prev, ctx->dry.raise) <=
                             RVC_CJ_REACH);
         }
     }
-    ctx->want_traps = 0;
-    ctx->long_traps = 0;
+    ctx->isl.want = 0;
+    ctx->isl.nlong = 0;
     block_ends(ctx);
     if (over != NO_POS) {
         bind_j(ctx, over);
@@ -5017,49 +5109,51 @@ static void emit_body(em_t *ctx)
 {
     ir_func *func = ctx->f;
     for (unsigned blk = 0; blk < func->nblocks; blk++) {
-        aotw_chain_init(&ctx->blk[blk]);
-        aotw_chain_init(&ctx->edge_stub[blk]);
-        aotw_chain_init(&ctx->ifstub[blk]);
+        aotw_chain_init(&ctx->lbl.blk[blk]);
+        aotw_chain_init(&ctx->lbl.edge_stub[blk]);
+        aotw_chain_init(&ctx->lbl.ifstub[blk]);
     }
     for (unsigned id = 0; id < NTRAPS; id++) {
-        aotw_chain_init(&ctx->trap[id]);
-        ctx->near_trap[id] = NO_POS;
+        aotw_chain_init(&ctx->lbl.trap[id]);
+        ctx->isl.near[id] = NO_POS;
     }
-    ctx->params_done = 0;
+    ctx->copy.params_done = 0;
     if (ctx->w->dry) { /* labels not bound in the sizing pass: unknown */
         for (unsigned id = 0; id < NTRAPS; id++) {
-            ctx->dry_trap[id] = NO_POS;
+            ctx->dry.trap[id] = NO_POS;
         }
         for (unsigned blk = 0; blk < func->nblocks; blk++) {
-            ctx->dry_ifstub[blk] = NO_POS;
+            ctx->dry.ifstub[blk] = NO_POS;
         }
-        ctx->dry_raise = ctx->dry_ret0 = ctx->dry_ret = NO_POS;
+        ctx->dry.raise = ctx->dry.ret0 = ctx->dry.ret = NO_POS;
     }
-    ctx->want_traps = 0;
-    ctx->long_traps = 0;
-    ctx->dead_pos = NO_POS;
-    ctx->bound_pos = NO_POS;
-    aotw_chain_init(&ctx->raise);
-    aotw_chain_init(&ctx->ret0);
-    aotw_chain_init(&ctx->ret);
+    ctx->isl.want = 0;
+    ctx->isl.nlong = 0;
+    ctx->isl.dead_pos = NO_POS;
+    ctx->isl.bound_pos = NO_POS;
+    aotw_chain_init(&ctx->lbl.raise);
+    aotw_chain_init(&ctx->lbl.ret0);
+    aotw_chain_init(&ctx->lbl.ret);
 
     prologue(ctx);
     for (unsigned k = 0; k < func->nlayout && !ctx->err && !ctx->w->err; k++) {
         ir_blk blk = func->layout[k];
         unsigned next_pos = k + 1U;
-        while (next_pos < func->nlayout && ctx->skip[func->layout[next_pos]]) {
+        while (next_pos < func->nlayout &&
+               ctx->blocks.skip[func->layout[next_pos]]) {
             next_pos++;
         }
-        ctx->cur = blk;
-        ctx->next = next_pos < func->nlayout ? func->layout[next_pos] : IR_NIL;
+        ctx->blocks.cur = blk;
+        ctx->blocks.next = next_pos < func->nlayout ? func->layout[next_pos] :
+                                                      IR_NIL;
         trap_island(ctx, k);
-        bind(ctx, &ctx->blk[blk]);
+        bind(ctx, &ctx->lbl.blk[blk]);
         if (ctx->w->dry) {
-            ctx->dry_off[blk] = aotw_code_pos(ctx->w);
+            ctx->dry.blk[blk] = aotw_code_pos(ctx->w);
         }
-        ctx->nchecked = 0; /* checks hold within a block only */
-        ctx->checked_next = 0;
-        if (ctx->skip[blk]) {
+        ctx->checked.count = 0; /* checks hold within a block only */
+        ctx->checked.next = 0;
+        if (ctx->blocks.skip[blk]) {
             continue; /* its code would be a jump to the next block */
         }
         for (ir_ref i = func->blocks[blk].first;
@@ -5071,6 +5165,204 @@ static void emit_body(em_t *ctx)
     if (!ctx->err) {
         emit_trailer(ctx);
     }
+}
+
+/**
+ * em_init() - Initialize the emitter state for one function.
+ * @ctx: Emitter state.
+ * @func: The function's finalized IR.
+ * @mod: The decoded module.
+ * @funcidx: Index of the function.
+ * @ftype: Its type.
+ * @writer: The AOT writer.
+ * @flags: Compile options, a bitmap of WASMC_OPT_*.
+ *
+ * Decodes the options; everything else starts at zero.
+ */
+static void em_init(em_t *ctx, ir_func *func, const wdec_module_t *mod,
+                    uint32_t funcidx, const wdec_functype_t *ftype,
+                    aotw_t *writer, uint32_t flags)
+{
+    memset(ctx, 0, sizeof *ctx);
+    ctx->f = func;
+    ctx->w = writer;
+    ctx->m = mod;
+    ctx->funcidx = funcidx;
+    ctx->ft = *ftype;
+    ctx->opt.bounds = !(flags & WASMC_OPT_NO_BOUNDS_CHECKS);
+    ctx->opt.aux_check = !(flags & WASMC_OPT_NO_AUX_STACK_CHECK);
+    ctx->opt.stress_regs = (flags & WASMC_OPT_STRESS_REGS) != 0;
+    ctx->opt.fwd_cjumps = !(flags & WASMC_OPT_NO_FWD_CJUMPS);
+    ctx->opt.long_branches = (flags & WASMC_OPT_LONG_BRANCHES) != 0;
+}
+
+/**
+ * choose_bound_adj() - Choose the memory bound kept in s4.
+ * @ctx: Emitter state, after scan_func().
+ *
+ * 3 (size - 4) if memory 0 is always at least 4 bytes when not empty and
+ * more accesses have their last byte at offset 3 than at offset 0, else 0
+ * (size - 1); see em_memory.bound_adj.
+ */
+static void choose_bound_adj(em_t *ctx)
+{
+    ctx->mem.bound_adj =
+        ctx->w->mem_bound_min >= 3U && ctx->mem.last3 > ctx->mem.last0 ? 3U :
+                                                                         0U;
+}
+
+/**
+ * analyze_func() - Pre-pass: per-value flags and the function's facts.
+ * @ctx: Emitter state, after em_init().
+ *
+ * The builder's scratch data is dead: the whole scratch region is released
+ * and reused, starting with the flags array. Then scan_func() and the
+ * choice of the memory bound.
+ *
+ * Return: WASMC_OK, a scratch allocation error or a decoder error.
+ */
+static wasmc_err_t analyze_func(em_t *ctx)
+{
+    ir_func *func = ctx->f;
+    ir_scratch_release(func, 0);
+    ir_scratch_reserve(func, ir_nslots(func));
+    ctx->val.flags = ir_scratch_alloc(func, IR_ARRAY(uint8_t, ir_nslots(func)));
+    if (!ctx->val.flags) {
+        return ir_scratch_err(func);
+    }
+    wasmc_err_t err = scan_func(ctx);
+    if (err) {
+        return err;
+    }
+    choose_bound_adj(ctx);
+    return WASMC_OK;
+}
+
+/* the per-block and move arrays of the emitter (emitter_arrays()) */
+enum {
+    ARR_LBL_BLK,
+    ARR_LBL_EDGE_STUB,
+    ARR_COPY_MOVES,
+    ARR_THREAD,
+    ARR_LBL_IFSTUB,
+    ARR_SKIP,
+    ARR_DRY_BLK,
+    ARR_DRY_ISLAND,
+    ARR_DRY_IFSTUB,
+    ARR_COUNT
+};
+
+/**
+ * emitter_arrays() - Sizes of the emitter's arrays.
+ * @ctx: Emitter state, after scan_func() (em_copies.max).
+ * @arrays: Set to the layout of each ARR_* array.
+ */
+static void emitter_arrays(const em_t *ctx, ir_layout arrays[ARR_COUNT])
+{
+    const uint32_t nblocks = ctx->f->nblocks + 1U;
+    arrays[ARR_LBL_BLK] = IR_ARRAY(uint32_t, nblocks);
+    arrays[ARR_LBL_EDGE_STUB] = IR_ARRAY(uint32_t, nblocks);
+    arrays[ARR_COPY_MOVES] = (ir_layout){
+        .size = (ctx->copy.max * (uint32_t)sizeof(pmove_t)) + 4U,
+        .align = 4,
+    };
+    arrays[ARR_THREAD] = IR_ARRAY(uint16_t, nblocks);
+    arrays[ARR_LBL_IFSTUB] = IR_ARRAY(uint32_t, nblocks);
+    arrays[ARR_SKIP] = IR_ARRAY(uint8_t, nblocks);
+    arrays[ARR_DRY_BLK] = IR_ARRAY(uint32_t, nblocks);
+    arrays[ARR_DRY_ISLAND] = IR_ARRAY(uint32_t, nblocks);
+    arrays[ARR_DRY_IFSTUB] = IR_ARRAY(uint32_t, nblocks);
+}
+
+/**
+ * alloc_emitter_arrays() - Allocate the emitter's arrays.
+ * @ctx: Emitter state.
+ * @arrays: Their layouts (emitter_arrays()).
+ *
+ * Return: WASMC_OK or the scratch allocation error.
+ */
+static wasmc_err_t alloc_emitter_arrays(em_t *ctx,
+                                        const ir_layout arrays[ARR_COUNT])
+{
+    ir_func *func = ctx->f;
+    ctx->lbl.blk = ir_scratch_alloc(func, arrays[ARR_LBL_BLK]);
+    ctx->lbl.edge_stub = ir_scratch_alloc(func, arrays[ARR_LBL_EDGE_STUB]);
+    ctx->copy.moves = ir_scratch_alloc(func, arrays[ARR_COPY_MOVES]);
+    ctx->blocks.thread = ir_scratch_alloc(func, arrays[ARR_THREAD]);
+    ctx->lbl.ifstub = ir_scratch_alloc(func, arrays[ARR_LBL_IFSTUB]);
+    ctx->blocks.skip = ir_scratch_alloc(func, arrays[ARR_SKIP]);
+    ctx->dry.blk = ir_scratch_alloc(func, arrays[ARR_DRY_BLK]);
+    ctx->dry.island = ir_scratch_alloc(func, arrays[ARR_DRY_ISLAND]);
+    ctx->dry.ifstub = ir_scratch_alloc(func, arrays[ARR_DRY_IFSTUB]);
+    if (!ctx->lbl.blk || !ctx->lbl.edge_stub || !ctx->copy.moves ||
+        !ctx->blocks.thread || !ctx->lbl.ifstub || !ctx->blocks.skip ||
+        !ctx->dry.blk || !ctx->dry.island || !ctx->dry.ifstub) {
+        return ir_scratch_err(func);
+    }
+    return WASMC_OK;
+}
+
+/**
+ * allocate_and_layout() - Register allocation, frame layout and the
+ *   emitter's arrays.
+ * @ctx: Emitter state, after analyze_func().
+ *
+ * One scratch chunk is reserved for what stays allocated while the code is
+ * emitted (and the output grows): the allocator's results and the
+ * emitter's arrays. The allocator's temporaries use the arrays' room if
+ * they fit, or a chunk of their own, freed before the arrays are allocated.
+ *
+ * Return: WASMC_OK, the error of ra_run() or a scratch allocation error.
+ */
+static wasmc_err_t allocate_and_layout(em_t *ctx)
+{
+    ir_layout arrays[ARR_COUNT];
+    emitter_arrays(ctx, arrays);
+    ir_scratch_reserve(ctx->f, ra_result_bytes(ctx->f) +
+                                   ir_scratch_bytes(arrays, ARR_COUNT) +
+                                   MEM_PAD);
+    wasmc_err_t err = layout_frame(ctx);
+    if (err) {
+        return err;
+    }
+    return alloc_emitter_arrays(ctx, arrays);
+}
+
+/**
+ * sizing_pass() - Emit the function without writing it, to measure it.
+ * @ctx: Emitter state, after allocate_and_layout() and thread_blocks().
+ *
+ * With every jump and conditional jump in its longest form, it fills
+ * em_sizing (block and label offsets, trap islands). Below 4 KiB, every
+ * conditional branch of the function reaches its target: the real pass may
+ * use the short form (em_sizing.short_br).
+ *
+ * Return: WASMC_OK or the first error.
+ */
+static wasmc_err_t sizing_pass(em_t *ctx)
+{
+    aotw_dry_begin(ctx->w);
+    emit_body(ctx);
+    const uint32_t size = aotw_dry_end(ctx->w);
+    if (ctx->err) {
+        return ctx->err;
+    }
+    ctx->dry.short_br = size < RV_BRANCH_REACH && !ctx->opt.long_branches;
+    ctx->dry.replay = 1; /* em_sizing is filled */
+    return WASMC_OK;
+}
+
+/**
+ * real_pass() - Emit the function as the writer's next function.
+ * @ctx: Emitter state, after sizing_pass().
+ *
+ * Return: WASMC_OK, the first error, or the writer's error.
+ */
+static wasmc_err_t real_pass(em_t *ctx)
+{
+    aotw_func_begin(ctx->w);
+    emit_body(ctx);
+    return ctx->err ? ctx->err : ctx->w->err;
 }
 
 /**
@@ -5095,99 +5387,24 @@ wasmc_err_t emit_func(ir_func *func, const wdec_module_t *mod, uint32_t funcidx,
                       uint32_t flags)
 {
     em_t ctx;
-    memset(&ctx, 0, sizeof ctx);
-    ctx.f = func;
-    ctx.w = writer;
-    ctx.m = mod;
-    ctx.funcidx = funcidx;
-    ctx.bounds = !(flags & WASMC_OPT_NO_BOUNDS_CHECKS);
-    ctx.aux_check = !(flags & WASMC_OPT_NO_AUX_STACK_CHECK);
-    ctx.stress_regs = (flags & WASMC_OPT_STRESS_REGS) != 0;
+    em_init(&ctx, func, mod, funcidx, ftype, writer, flags);
 
-    ctx.ft = *ftype;
-
-    /* the builder's scratch data is dead: reuse the whole scratch region */
-    ir_scratch_release(func, 0);
-    ir_scratch_reserve(func, ir_nslots(func));
-    ctx.flags = ir_scratch_alloc(func, IR_ARRAY(uint8_t, ir_nslots(func)));
-    if (!ctx.flags) {
-        return ir_scratch_err(func);
-    }
-    wasmc_err_t err = scan_func(&ctx);
-    ctx.bound_adj = writer->mem_bound_min >= 3U && ctx.last3 > ctx.last0 ? 3U :
-                                                                           0U;
+    wasmc_err_t err = analyze_func(&ctx);
     if (err) {
         return err;
     }
 
-    /* one chunk for what stays allocated while the code is emitted (and
-     * the output grows): the allocator's results and the emitter's arrays.
-     * The allocator's temporaries use the arrays' room if they fit, or a
-     * chunk of their own, freed before the code is emitted. */
-    const uint32_t nblocks = func->nblocks + 1U;
-    enum {
-        ARR_BLK,
-        ARR_EDGE_STUB,
-        ARR_MOVES,
-        ARR_THREAD,
-        ARR_IFSTUB,
-        ARR_SKIP,
-        ARR_DRY_OFF,
-        ARR_ISLAND,
-        ARR_DRY_IFSTUB,
-        ARR_COUNT
-    };
-    const ir_layout arrays[ARR_COUNT] = {
-        [ARR_BLK] = IR_ARRAY(uint32_t, nblocks),
-        [ARR_EDGE_STUB] = IR_ARRAY(uint32_t, nblocks),
-        [ARR_MOVES] = { .size =
-                            (ctx.max_moves * (uint32_t)sizeof(pmove_t)) + 4U,
-                        .align = 4, },
-        [ARR_THREAD] = IR_ARRAY(uint16_t, nblocks),
-        [ARR_IFSTUB] = IR_ARRAY(uint32_t, nblocks),
-        [ARR_SKIP] = IR_ARRAY(uint8_t, nblocks),
-        [ARR_DRY_OFF] = IR_ARRAY(uint32_t, nblocks),
-        [ARR_ISLAND] = IR_ARRAY(uint32_t, nblocks),
-        [ARR_DRY_IFSTUB] = IR_ARRAY(uint32_t, nblocks),
-    };
-    ir_scratch_reserve(func, ra_result_bytes(func) +
-                                 ir_scratch_bytes(arrays, ARR_COUNT) + MEM_PAD);
-    err = layout_frame(&ctx);
+    err = allocate_and_layout(&ctx);
     if (err) {
         return err;
     }
-    ctx.blk = ir_scratch_alloc(func, arrays[ARR_BLK]);
-    ctx.edge_stub = ir_scratch_alloc(func, arrays[ARR_EDGE_STUB]);
-    ctx.moves = ir_scratch_alloc(func, arrays[ARR_MOVES]);
-    ctx.thread = ir_scratch_alloc(func, arrays[ARR_THREAD]);
-    ctx.ifstub = ir_scratch_alloc(func, arrays[ARR_IFSTUB]);
-    ctx.skip = ir_scratch_alloc(func, arrays[ARR_SKIP]);
-    ctx.dry_off = ir_scratch_alloc(func, arrays[ARR_DRY_OFF]);
-    ctx.island = ir_scratch_alloc(func, arrays[ARR_ISLAND]);
-    ctx.dry_ifstub = ir_scratch_alloc(func, arrays[ARR_DRY_IFSTUB]);
-    if (!ctx.blk || !ctx.edge_stub || !ctx.moves || !ctx.thread ||
-        !ctx.ifstub || !ctx.skip || !ctx.dry_off || !ctx.island ||
-        !ctx.dry_ifstub) {
-        return ir_scratch_err(func);
-    }
+
     thread_blocks(&ctx);
-
-    /* sizing pass with long branches: below 4 KiB every
-     * conditional branch of the function reaches its target */
-    aotw_dry_begin(writer);
-    emit_body(&ctx);
-    uint32_t size = aotw_dry_end(writer);
-    if (ctx.err) {
-        return ctx.err;
+    err = sizing_pass(&ctx);
+    if (err) {
+        return err;
     }
-    ctx.short_br = size < RV_BRANCH_REACH && !(flags & WASMC_OPT_LONG_BRANCHES);
-    ctx.replay = 1; /* dry_off and island are filled */
-    ctx.fwd_cjumps = !(flags & WASMC_OPT_NO_FWD_CJUMPS);
 
-    aotw_func_begin(writer);
-    emit_body(&ctx);
-    if (ctx.err) {
-        return ctx.err;
-    }
-    return writer->err;
+    err = real_pass(&ctx);
+    return err;
 }

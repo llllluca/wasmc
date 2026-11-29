@@ -73,7 +73,7 @@ typedef struct {
  * %WASMC_ERR_INVALID_ARG if @tmp is too small.
  */
 /* bytes of @tmp for the simulated constant cache: an entry per
- * ir_func.const_cache entry (kind, bits) */
+ * ir_func.build.const_cache entry (kind, bits) */
 enum {
     WMEASURE_CONST_KEY = 9,
     WMEASURE_CONST_TMP = IR_CONST_CACHE * WMEASURE_CONST_KEY,

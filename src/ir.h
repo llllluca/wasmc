@@ -366,10 +366,11 @@ typedef struct ir_limits {
 /*
  * Slot array layout (single array, two regions):
  *
- *   0 ........ ninsn       phi_base ........ phi_top ........ max_slots
+ *   0 ........ ninsn       phi_base ........ phi_top ........ max
  *   [ instructions + ext ] free [ phis + phi arg slots ] free
  *        grows up  ->                         grows up ->
  *
+ * The fields are those of ir_func.slots (struct ir_slots).
  * The low region has a fixed capacity, phi_base (an exact bound measured
  * before building); the phi region grows as needed: the array is the newest
  * work block of the allocator while the IR is built, so it is grown with
@@ -381,7 +382,7 @@ typedef struct ir_limits {
  */
 struct ir_chunk;
 
-/* entries of ir_func.const_cache (a power of two) */
+/* entries of ir_func.build.const_cache (a power of two) */
 #define IR_CONST_CACHE_BITS 7u
 #define IR_CONST_CACHE (1u << IR_CONST_CACHE_BITS)
 /* ir_const_cache_idx(): small values of different types apart by this */
@@ -389,42 +390,108 @@ struct ir_chunk;
 /* ir_const_cache_idx(): the type goes into the top bits of a large value */
 #define IR_CONST_TYPE_SHIFT 59u
 
+/**
+ * struct ir_slots - The regions of the slot array (ir_func.insn).
+ * @max: capacity of the slot array.
+ * @ninsn: next free slot of the low (instruction) region.
+ * @phi_base: first slot of the phi region, the capacity of the low region.
+ * @phi_top: next free slot of the phi region; every slot id in use is
+ *     below it (ir_nslots()).
+ * @phi_grows: times the phi region was enlarged.
+ */
+typedef struct ir_slots {
+    uint16_t max;
+    uint16_t ninsn;
+    uint16_t phi_base;
+    uint16_t phi_top;
+    uint16_t phi_grows;
+} ir_slots;
+
+/**
+ * struct ir_arena - The work block of ir_func.blocks, edges and layout.
+ * @base: the block, laid out as blocks | edges | layout.
+ * @size: its size in bytes.
+ * @max_blocks: capacity of ir_func.blocks and ir_func.layout.
+ * @max_edges: capacity of ir_func.edges.
+ */
+typedef struct ir_arena {
+    void *base;
+    uint32_t size;
+    uint16_t max_blocks;
+    uint16_t max_edges;
+} ir_arena;
+
+/**
+ * struct ir_scratch - The scratch area (ir_scratch_alloc()).
+ * @buf: usable bytes of the current chunk, NULL if none (at first).
+ * @cap: size of @buf.
+ * @used: bytes used in @buf, alignment padding included.
+ * @base: bytes used in the chunks below the current one; a mark
+ *     (ir_scratch_mark()) is @base + @used.
+ * @peak: most scratch bytes used at once.
+ * @chunk: header of the current chunk, NULL if none.
+ */
+typedef struct ir_scratch {
+    uint8_t *buf;
+    uint32_t cap;
+    uint32_t used;
+    uint32_t base;
+    uint32_t peak;
+    struct ir_chunk *chunk;
+} ir_scratch;
+
+/**
+ * struct ir_builder - The state of the IR builder.
+ * @cur: the open block, or IR_NIL.
+ * @nfwd: number of phis forwarded (removed).
+ * @terminated: the open block already has its terminator.
+ * @finalized: ir_finalize() ran: the slot array no longer grows.
+ * @const_cache: recent constants, by a hash of their bits
+ *     (ir_const_cache_idx()): a constant equal to one already emitted is
+ *     that one (checked on the slot itself, so a stale or colliding entry
+ *     is only a miss).
+ */
+typedef struct ir_builder {
+    uint16_t cur;
+    uint16_t nfwd;
+    uint8_t terminated;
+    uint8_t finalized;
+    uint16_t const_cache[IR_CONST_CACHE];
+} ir_builder;
+
+/**
+ * struct ir_func - The IR of one function.
+ * @insn: [slots.max] the slot array.
+ * @blocks: [arena.max_blocks] the blocks, by id.
+ * @edges: [arena.max_edges] the CFG edges, chained per successor.
+ * @layout: [arena.max_blocks] block ids in emission (reverse post) order.
+ * @nblocks: blocks created.
+ * @nedges: edges added.
+ * @nlayout: blocks begun, the entries of @layout.
+ * @err: first error (wasmc_err_t, WASMC_ERR_IR_*), sticky.
+ * @slots: the regions of @insn.
+ * @arena: the memory of @blocks, @edges and @layout.
+ * @scratch: the scratch area of the passes.
+ * @build: the builder's state.
+ * @mem: the allocator of @arena, @insn and the scratch chunks.
+ *
+ * The passes read the members before @slots; the sub-structs are the
+ * builder's and the allocator's, mostly private to ir.c.
+ */
 typedef struct ir_func {
     ir_insn *insn;
     ir_block *blocks;
     ir_edge *edges;
-    uint16_t *layout; /* block ids in emission (== reverse post order) order */
-    void *arena; /* work block of blocks, edges and layout             */
-    uint32_t arena_size;
-    /* scratch: the current chunk (none at first, see ir_init()) */
-    uint8_t *scratch;
-    uint32_t scratch_cap;
-    uint32_t scratch_used;
-    uint32_t scratch_base; /* bytes used in the chunks below the current   */
-    uint32_t scratch_peak; /* most scratch bytes used at once              */
-    struct ir_chunk *chunk; /* the current chunk, NULL: none                */
-    const wasmc_allocator *mem; /* gives the arena, the slots, the chunks  */
-
-    uint16_t max_slots; /* capacity of the slot array                     */
-    uint16_t max_blocks;
-    uint16_t max_edges;
-
-    uint16_t ninsn; /* next free slot in the low region                  */
-    uint16_t phi_base; /* first slot of the phi region (low capacity)       */
-    uint16_t phi_top; /* next free slot of the phi region                  */
-    uint16_t phi_grows; /* times the phi region was enlarged                */
+    uint16_t *layout;
     uint16_t nblocks;
     uint16_t nedges;
     uint16_t nlayout;
-    uint16_t nfwd; /* number of phis forwarded (removed)                  */
-    uint16_t cur; /* currently open block or IR_NIL                      */
-    uint8_t terminated; /* current block already has its terminator */
-    uint8_t finalized; /* ir_finalize() ran: the slots no longer grow     */
-    uint8_t err; /* wasmc_err_t (WASMC_ERR_IR_*), sticky                */
-    /* recent constants, by a hash of their bits: a constant equal to one
-     * already emitted is that one (checked on the slot itself, so a stale
-     * or colliding entry is only a miss) */
-    uint16_t const_cache[IR_CONST_CACHE];
+    uint8_t err;
+    ir_slots slots;
+    ir_arena arena;
+    ir_scratch scratch;
+    ir_builder build;
+    const wasmc_allocator *mem;
 } ir_func;
 
 /* The header word of a constant: CONST32 (`bits` in its operands) or
@@ -481,13 +548,13 @@ void ir_free(ir_func *func);
  * entries. */
 static inline unsigned ir_nslots(const ir_func *func)
 {
-    return func->phi_top;
+    return func->slots.phi_top;
 }
 
 /* Is `ref` a slot of the phi region? */
 static inline int ir_in_phi_region(const ir_func *func, ir_ref ref)
 {
-    return ref != IR_NIL && ref >= func->phi_base;
+    return ref != IR_NIL && ref >= func->slots.phi_base;
 }
 
 static inline int ir_failed(const ir_func *func)
@@ -556,7 +623,7 @@ static inline wasmc_err_t ir_scratch_err(const ir_func *func)
  * region, alignment padding included. */
 static inline uint32_t ir_scratch_mark(const ir_func *func)
 {
-    return func->scratch_base + func->scratch_used;
+    return func->scratch.base + func->scratch.used;
 }
 
 /* Frees what was allocated since `mark`, and the chunks that held it. */
@@ -580,7 +647,7 @@ void ir_block_end(ir_func *func);
 /* True if the open block already has a terminator (or no block is open). */
 static inline int ir_block_terminated(const ir_func *func)
 {
-    return func->cur == IR_NIL || func->terminated;
+    return func->build.cur == IR_NIL || func->build.terminated;
 }
 
 /* ------------------------------------------------------------------------ */

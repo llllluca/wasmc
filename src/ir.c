@@ -33,17 +33,32 @@ const uint8_t ir_op_info[IR_OP__COUNT] = { IR_OPCODES(IR_X_INFO) };
 #define SLOT_SIZE sizeof(ir_insn)
 #define MEM_ALIGN 8 /* of the arena and of the scratch chunks */
 
-/* the slot ids are 0..IR_MAX_SLOTS - 2: the array never has more slots */
+/**
+ * define SLOTS_MAX - Largest size of the slot array, in slots.
+ *
+ * The slot ids are 0..IR_MAX_SLOTS - 2, so the array never has more slots.
+ */
 #define SLOTS_MAX (IR_MAX_SLOTS - 1U)
 
-/* phi slots added at least each time the phi region grows */
+/**
+ * define PHI_GROW_MIN - Fewest phi slots added each time the phi region grows.
+ */
 #define PHI_GROW_MIN 16U
 
-/* the smallest scratch chunk; each next one is twice the previous, up to
- * CHUNK_MAX (a larger allocation gets a chunk of its own size), which
- * bounds the bytes left unused at the end of a chunk; ir_scratch_reserve()
- * makes chunks of the exact size instead */
+/**
+ * define CHUNK_MIN - Size of the smallest scratch chunk, header included.
+ *
+ * Each next chunk is twice the previous, up to CHUNK_MAX.
+ * ir_scratch_reserve() makes chunks of the exact size instead.
+ */
 #define CHUNK_MIN 256U
+
+/**
+ * define CHUNK_MAX - Size of the largest doubled scratch chunk.
+ *
+ * It bounds the bytes left unused at the end of a chunk; a larger
+ * allocation gets a chunk of its own size.
+ */
 #define CHUNK_MAX 4096U
 
 /**
@@ -66,6 +81,14 @@ struct ir_chunk {
     bool exact;
 };
 
+/**
+ * set_err() - Record an error of the IR.
+ * @func: the IR.
+ * @err: the error.
+ *
+ * Only the first error is kept: once func->err is set, later ones are
+ * dropped, and every builder call becomes a no-op.
+ */
 static void set_err(ir_func *func, wasmc_err_t err)
 {
     if (func->err == WASMC_OK) {
@@ -73,40 +96,68 @@ static void set_err(ir_func *func, wasmc_err_t err)
     }
 }
 
+/**
+ * align_up() - Round a size up to an alignment.
+ * @val: the size.
+ * @alignment: the alignment, a power of two.
+ *
+ * Return: @val rounded up to a multiple of @alignment.
+ */
 static size_t align_up(size_t val, size_t alignment)
 {
     return (val + alignment - 1) & ~(alignment - 1);
 }
 
-/* Reserve n contiguous slots in the low (instruction) region. */
+/**
+ * alloc_up() - Reserve slots in the low (instruction) region.
+ * @func: the IR.
+ * @n: number of contiguous slots.
+ *
+ * The low region grows up from slot 0 and may not reach the phi region,
+ * which starts at func->slots.phi_base.
+ *
+ * Return: the first slot, or IR_NIL on an earlier error or if the region
+ * is full (%WASMC_ERR_IR_SLOTS).
+ */
 static ir_ref alloc_up(ir_func *func, unsigned n)
 {
     if (func->err) {
         return IR_NIL;
     }
-    if ((unsigned)func->ninsn + n > func->phi_base) {
+    if ((unsigned)func->slots.ninsn + n > func->slots.phi_base) {
         set_err(func, WASMC_ERR_IR_SLOTS);
         return IR_NIL;
     }
-    ir_ref ref = func->ninsn;
-    func->ninsn = (uint16_t)(func->ninsn + n);
+    ir_ref ref = func->slots.ninsn;
+    func->slots.ninsn = (uint16_t)(func->slots.ninsn + n);
     return ref;
 }
 
-/* Enlarge the slot array so that the phi region has room for n more slots:
- * by half its capacity, at least PHI_GROW_MIN slots. The array is the
- * newest work block until the IR is finalized. */
+/**
+ * grow_phis() - Enlarge the slot array for the phi region.
+ * @func: the IR.
+ * @n: phi slots that must fit above func->slots.phi_top.
+ *
+ * The array grows by half the capacity of the phi region, at least
+ * PHI_GROW_MIN slots and at most up to SLOTS_MAX. It is the newest work
+ * block until the IR is finalized, so wasmc_allocator.work can resize it;
+ * it may move, so func->insn must be re-read.
+ *
+ * Return: true on success; false with func->err set to
+ * %WASMC_ERR_IR_STATE (IR already finalized), %WASMC_ERR_IR_SLOTS (more
+ * than SLOTS_MAX slots) or %WASMC_ERR_OUT_OF_MEMORY.
+ */
 static bool grow_phis(ir_func *func, unsigned n)
 {
-    const unsigned need = (unsigned)func->phi_top + n;
-    if (func->finalized || need > SLOTS_MAX) {
-        set_err(func,
-                func->finalized ? WASMC_ERR_IR_STATE : WASMC_ERR_IR_SLOTS);
+    const unsigned need = (unsigned)func->slots.phi_top + n;
+    if (func->build.finalized || need > SLOTS_MAX) {
+        set_err(func, func->build.finalized ? WASMC_ERR_IR_STATE :
+                                              WASMC_ERR_IR_SLOTS);
         return false;
     }
-    const unsigned cap = (unsigned)func->max_slots - func->phi_base;
+    const unsigned cap = (unsigned)func->slots.max - func->slots.phi_base;
     unsigned slots =
-        func->max_slots + (cap / 2U > PHI_GROW_MIN ? cap / 2U : PHI_GROW_MIN);
+        func->slots.max + (cap / 2U > PHI_GROW_MIN ? cap / 2U : PHI_GROW_MIN);
     if (slots < need) {
         slots = need;
     }
@@ -114,54 +165,85 @@ static bool grow_phis(ir_func *func, unsigned n)
         slots = SLOTS_MAX;
     }
     ir_insn *insn = func->mem->work(func->mem->ctx, func->insn,
-                                    (uint32_t)(func->max_slots * SLOT_SIZE),
+                                    (uint32_t)(func->slots.max * SLOT_SIZE),
                                     (uint32_t)(slots * SLOT_SIZE));
     if (!insn) {
         set_err(func, WASMC_ERR_OUT_OF_MEMORY);
         return false;
     }
     func->insn = insn;
-    func->max_slots = (uint16_t)slots;
-    func->phi_grows++;
+    func->slots.max = (uint16_t)slots;
+    func->slots.phi_grows++;
     return true;
 }
 
-/* Reserve n contiguous slots in the phi region; returns the lowest. It may
- * move the slot array. */
+/**
+ * alloc_phi() - Reserve slots in the phi region.
+ * @func: the IR.
+ * @n: number of contiguous slots.
+ *
+ * Grows the slot array if needed (grow_phis()), which may move it.
+ *
+ * Return: the lowest slot, or IR_NIL on error.
+ */
 static ir_ref alloc_phi(ir_func *func, unsigned n)
 {
     if (func->err) {
         return IR_NIL;
     }
-    if ((unsigned)func->phi_top + n > func->max_slots && !grow_phis(func, n)) {
+    if ((unsigned)func->slots.phi_top + n > func->slots.max &&
+        !grow_phis(func, n)) {
         return IR_NIL;
     }
-    ir_ref ref = func->phi_top;
-    func->phi_top = (uint16_t)(func->phi_top + n);
+    ir_ref ref = func->slots.phi_top;
+    func->slots.phi_top = (uint16_t)(func->slots.phi_top + n);
     return ref;
 }
 
-/* Reserve slots for an instruction in the open block. */
+/**
+ * alloc_in_block() - Reserve slots for an instruction in the open block.
+ * @func: the IR.
+ * @n: slots of the instruction, header and ext slots.
+ *
+ * Return: the first slot, or IR_NIL on error: %WASMC_ERR_IR_STATE if no
+ * block is open or it already has its terminator, else as alloc_up().
+ */
 static ir_ref alloc_in_block(ir_func *func, unsigned n)
 {
     if (func->err) {
         return IR_NIL;
     }
-    if (func->cur == IR_NIL || func->terminated) {
+    if (func->build.cur == IR_NIL || func->build.terminated) {
         set_err(func, WASMC_ERR_IR_STATE);
         return IR_NIL;
     }
     return alloc_up(func, n);
 }
 
-/* 4 x u16 packed in ext slots (call args, br_table targets, phi args). */
+/*
+ * Packed lists: call arguments, br_table targets and phi arguments are
+ * u16 entries stored PACK_PER_SLOT to an ext slot, entry i in slot
+ * i / PACK_PER_SLOT at bit IR_OPND_BITS * (i % PACK_PER_SLOT).
+ */
 enum { PACK_PER_SLOT = 4 };
 
+/**
+ * pack_shift() - Bit offset of a packed entry in its slot.
+ * @idx: index of the entry in the list.
+ *
+ * Return: the shift of entry @idx.
+ */
 static unsigned pack_shift(unsigned idx)
 {
     return (idx % PACK_PER_SLOT) * IR_OPND_BITS;
 }
 
+/**
+ * pack_set() - Store a packed entry.
+ * @base: first slot of the list.
+ * @idx: index of the entry.
+ * @val: its new value.
+ */
 static void pack_set(ir_insn *base, unsigned idx, uint16_t val)
 {
     const ir_insn mask = (ir_insn)UINT16_MAX << pack_shift(idx);
@@ -169,16 +251,37 @@ static void pack_set(ir_insn *base, unsigned idx, uint16_t val)
     *slot = (*slot & ~mask) | ((ir_insn)val << pack_shift(idx));
 }
 
+/**
+ * pack_get() - Load a packed entry.
+ * @base: first slot of the list.
+ * @idx: index of the entry.
+ *
+ * Return: the value of entry @idx.
+ */
 static uint16_t pack_get(const ir_insn *base, unsigned idx)
 {
     return (uint16_t)(base[idx / PACK_PER_SLOT] >> pack_shift(idx));
 }
 
+/**
+ * pack_slots() - Slots taken by a packed list.
+ * @n: number of entries.
+ *
+ * Return: the ext slots that hold @n entries.
+ */
 static unsigned pack_slots(unsigned n)
 {
     return (n + PACK_PER_SLOT - 1U) / PACK_PER_SLOT;
 }
 
+/**
+ * pack_fill_nil() - Set every entry of a packed list to IR_NIL.
+ * @base: first slot of the list.
+ * @nslots: slots of the list.
+ *
+ * An entry left unset reads as IR_NIL, so an incomplete list can be told
+ * apart (ir_phi_try_trivial()).
+ */
 static void pack_fill_nil(ir_insn *base, unsigned nslots)
 {
     for (unsigned i = 0; i < nslots; i++) {
@@ -186,6 +289,13 @@ static void pack_fill_nil(ir_insn *base, unsigned nslots)
     }
 }
 
+/**
+ * is_mem_op() - Whether an opcode is a load or a store.
+ * @opcode: the IR_OP_* opcode.
+ *
+ * Return: nonzero for IR_OP_LOAD..IR_OP_STORE32, which may take a wide
+ * offset in an ext slot (%IR_FL_WIDE).
+ */
 static int is_mem_op(unsigned opcode)
 {
     return opcode >= IR_OP_LOAD && opcode <= IR_OP_STORE32;
@@ -195,10 +305,25 @@ static int is_mem_op(unsigned opcode)
 /* Lifecycle                                                                */
 /* ------------------------------------------------------------------------ */
 
-/* Arena layout: blocks | edges | layout; the slot array is a block apart */
+/**
+ * ir_init() - Allocate the IR of one function.
+ * @func: the IR to set up; zeroed first.
+ * @lim: capacities: blocks, edges, instruction and phi slots.
+ * @alloc: the allocator; kept in func->mem until ir_free().
+ *
+ * Takes two work blocks from @alloc: the blocks/edges/layout arena, then
+ * the slot array (@lim->insn_slots + @lim->phi_slots slots), which stays
+ * the newest work block while the IR is built, so that the phi region can
+ * grow. The scratch starts empty and goes on in chunks (push_chunk()).
+ *
+ * Return: %WASMC_OK; %WASMC_ERR_IR_MEM if @alloc is NULL or the limits are
+ * out of range; %WASMC_ERR_OUT_OF_MEMORY. On failure func->err holds the
+ * error and nothing stays allocated.
+ */
 wasmc_err_t ir_init(ir_func *func, const ir_limits *lim,
                     const wasmc_allocator *alloc)
 {
+    /* arena layout: blocks | edges | layout; the slot array is apart */
     memset(func, 0, sizeof *func);
     const uint32_t slots = (uint32_t)lim->insn_slots + lim->phi_slots;
     if (!alloc || lim->max_blocks >= IR_NIL || lim->max_edges >= IR_NIL ||
@@ -211,12 +336,12 @@ wasmc_err_t ir_init(ir_func *func, const ir_limits *lim,
     size += (size_t)lim->max_blocks * sizeof(uint16_t);
     size = align_up(size ? size : 1U, MEM_ALIGN);
     func->mem = alloc;
-    func->arena = alloc->work(alloc->ctx, NULL, 0, (uint32_t)size);
-    if (!func->arena) {
+    func->arena.base = alloc->work(alloc->ctx, NULL, 0, (uint32_t)size);
+    if (!func->arena.base) {
         func->err = WASMC_ERR_OUT_OF_MEMORY;
         return WASMC_ERR_OUT_OF_MEMORY;
     }
-    func->arena_size = (uint32_t)size;
+    func->arena.size = (uint32_t)size;
     func->insn =
         alloc->work(alloc->ctx, NULL, 0, (uint32_t)(slots * SLOT_SIZE));
     if (!func->insn) {
@@ -224,21 +349,28 @@ wasmc_err_t ir_init(ir_func *func, const ir_limits *lim,
         func->err = WASMC_ERR_OUT_OF_MEMORY;
         return WASMC_ERR_OUT_OF_MEMORY;
     }
-    uint8_t *ptr = (uint8_t *)func->arena;
+    uint8_t *ptr = (uint8_t *)func->arena.base;
     func->blocks = (ir_block *)ptr;
     ptr += (size_t)lim->max_blocks * sizeof(ir_block);
     func->edges = (ir_edge *)ptr;
     ptr += (size_t)lim->max_edges * sizeof(ir_edge);
     func->layout = (uint16_t *)ptr;
-    func->max_slots = (uint16_t)slots;
-    func->max_blocks = lim->max_blocks;
-    func->max_edges = lim->max_edges;
-    func->phi_base = lim->insn_slots;
-    func->phi_top = lim->insn_slots;
-    func->cur = IR_NIL;
+    func->slots.max = (uint16_t)slots;
+    func->arena.max_blocks = lim->max_blocks;
+    func->arena.max_edges = lim->max_edges;
+    func->slots.phi_base = lim->insn_slots;
+    func->slots.phi_top = lim->insn_slots;
+    func->build.cur = IR_NIL;
     return WASMC_OK;
 }
 
+/**
+ * ir_free() - Free the IR.
+ * @func: the IR.
+ *
+ * Frees the scratch chunks, the slot array and the arena. Safe after a
+ * failed ir_init(), and when called again.
+ */
 void ir_free(ir_func *func)
 {
     const wasmc_allocator *mem = func->mem;
@@ -247,26 +379,36 @@ void ir_free(ir_func *func)
     }
     ir_scratch_release(func, 0);
     if (func->insn) {
-        mem->work(mem->ctx, func->insn, (uint32_t)(func->max_slots * SLOT_SIZE),
+        mem->work(mem->ctx, func->insn, (uint32_t)(func->slots.max * SLOT_SIZE),
                   0);
         func->insn = NULL;
     }
-    if (func->arena) {
-        mem->work(mem->ctx, func->arena, func->arena_size, 0);
-        func->arena = NULL;
+    if (func->arena.base) {
+        mem->work(mem->ctx, func->arena.base, func->arena.size, 0);
+        func->arena.base = NULL;
     }
 }
 
-/* Goes on in a new chunk that holds `layout`: twice the current chunk, or
- * CHUNK_MIN after none or an exact one, at most CHUNK_MAX, or more if
- * `layout` needs it; just enough for `layout` if `exact` or if that fails.
- * False if out of memory. */
+/**
+ * push_chunk() - Go on with the scratch in a new chunk.
+ * @func: the IR.
+ * @layout: the allocation the chunk must hold.
+ * @exact: make the chunk just large enough for @layout.
+ *
+ * The chunk is twice the current one, or CHUNK_MIN after none or after an
+ * exact one, at most CHUNK_MAX, or more if @layout needs it. If @exact,
+ * or if that size cannot be allocated, it is just enough for @layout.
+ * Before ir_finalize() it is an aux block, since the slot array must stay
+ * the newest work block; after it, a work block.
+ *
+ * Return: true on success, false with %WASMC_ERR_OUT_OF_MEMORY.
+ */
 static bool push_chunk(ir_func *func, ir_layout layout, bool exact)
 {
     const size_t header = align_up(sizeof(struct ir_chunk), MEM_ALIGN);
     const uint64_t want = header + ir_scratch_end(0, layout);
-    uint64_t size = func->chunk && !func->chunk->exact ?
-                        2U * (uint64_t)func->chunk->size :
+    uint64_t size = func->scratch.chunk && !func->scratch.chunk->exact ?
+                        2U * (uint64_t)func->scratch.chunk->size :
                         CHUNK_MIN;
     if (size > CHUNK_MAX) {
         size = CHUNK_MAX;
@@ -275,7 +417,7 @@ static bool push_chunk(ir_func *func, ir_layout layout, bool exact)
         size = want;
     }
     /* while the slot array may grow, it must stay the newest work block */
-    const bool aux = !func->finalized;
+    const bool aux = !func->build.finalized;
     const wasmc_resize_fn alloc = aux ? func->mem->aux : func->mem->work;
     struct ir_chunk *chunk = NULL;
     if (size <= UINT32_MAX) {
@@ -289,99 +431,149 @@ static bool push_chunk(ir_func *func, ir_layout layout, bool exact)
         set_err(func, WASMC_ERR_OUT_OF_MEMORY);
         return false;
     }
-    chunk->prev = func->chunk;
-    chunk->prev_scratch = func->scratch;
-    chunk->prev_cap = func->scratch_cap;
-    chunk->prev_used = func->scratch_used;
+    chunk->prev = func->scratch.chunk;
+    chunk->prev_scratch = func->scratch.buf;
+    chunk->prev_cap = func->scratch.cap;
+    chunk->prev_used = func->scratch.used;
     chunk->size = (uint32_t)size;
     chunk->aux = aux;
     chunk->exact = exact;
-    func->chunk = chunk;
-    func->scratch_base += func->scratch_used;
-    func->scratch = (uint8_t *)chunk + header;
-    func->scratch_cap = (uint32_t)(size - header);
-    func->scratch_used = 0;
+    func->scratch.chunk = chunk;
+    func->scratch.base += func->scratch.used;
+    func->scratch.buf = (uint8_t *)chunk + header;
+    func->scratch.cap = (uint32_t)(size - header);
+    func->scratch.used = 0;
     return true;
 }
 
-/* Enlarges the current chunk in place, if it is an aux block, so that its
- * scratch reaches `end` bytes. False if it cannot. */
+/**
+ * extend_chunk() - Enlarge the current scratch chunk in place.
+ * @func: the IR.
+ * @end: scratch bytes the chunk must hold.
+ *
+ * Only an aux block can grow in place (wasmc_allocator.aux never moves
+ * one); func->err is left untouched on failure.
+ *
+ * Return: true if the chunk now holds @end bytes, false otherwise.
+ */
 static bool extend_chunk(ir_func *func, uint64_t end)
 {
-    struct ir_chunk *chunk = func->chunk;
+    struct ir_chunk *chunk = func->scratch.chunk;
     if (!chunk || !chunk->aux) {
         return false;
     }
     const uint64_t added =
-        align_up((size_t)(end - func->scratch_cap), MEM_ALIGN);
+        align_up((size_t)(end - func->scratch.cap), MEM_ALIGN);
     const uint64_t size = (uint64_t)chunk->size + added;
     if (size > UINT32_MAX ||
         !func->mem->aux(func->mem->ctx, chunk, chunk->size, (uint32_t)size)) {
         return false;
     }
     chunk->size = (uint32_t)size;
-    func->scratch_cap += (uint32_t)added;
+    func->scratch.cap += (uint32_t)added;
     return true;
 }
 
+/**
+ * ir_scratch_alloc() - Allocate from the scratch.
+ * @func: the IR.
+ * @layout: size and alignment of the allocation (alignment up to MEM_ALIGN).
+ *
+ * Takes the allocation from the current chunk, else enlarges that chunk in
+ * place (extend_chunk()), else goes on in a new one (push_chunk()). Updates
+ * func->scratch.peak.
+ *
+ * Return: the memory, or NULL with func->err set: the IR's earlier error,
+ * or %WASMC_ERR_OUT_OF_MEMORY if no chunk could be allocated.
+ */
 void *ir_scratch_alloc(ir_func *func, ir_layout layout)
 {
     if (func->err) {
         return NULL;
     }
-    uint64_t end = ir_scratch_end(func->scratch_used, layout);
-    if ((end > func->scratch_cap || !func->scratch) &&
+    uint64_t end = ir_scratch_end(func->scratch.used, layout);
+    if ((end > func->scratch.cap || !func->scratch.buf) &&
         !extend_chunk(func, end)) {
         if (!push_chunk(func, layout, false)) {
             return NULL;
         }
         end = ir_scratch_end(0, layout);
     }
-    func->scratch_used = (uint32_t)end;
-    if (ir_scratch_mark(func) > func->scratch_peak) {
-        func->scratch_peak = ir_scratch_mark(func);
+    func->scratch.used = (uint32_t)end;
+    if (ir_scratch_mark(func) > func->scratch.peak) {
+        func->scratch.peak = ir_scratch_mark(func);
     }
-    return func->scratch + (end - layout.size);
+    return func->scratch.buf + (end - layout.size);
 }
 
+/**
+ * ir_scratch_reserve() - Make room for the next scratch allocations.
+ * @func: the IR.
+ * @bytes: scratch the next allocations will take, padding included, as
+ *     ir_scratch_end() counts it.
+ *
+ * A hint: if the current chunk is short of @bytes, it is enlarged in place
+ * or followed by one of the exact size, so that the allocations share one
+ * chunk rather than leave unused bytes at the end of smaller ones. A wrong
+ * count only costs memory. On failure func->err is set, as for
+ * ir_scratch_alloc().
+ */
 void ir_scratch_reserve(ir_func *func, uint32_t bytes)
 {
     if (func->err || !bytes ||
-        (func->scratch && func->scratch_cap - func->scratch_used >= bytes)) {
+        (func->scratch.buf &&
+         func->scratch.cap - func->scratch.used >= bytes)) {
         return;
     }
-    if (!extend_chunk(func, (uint64_t)func->scratch_used + bytes)) {
+    if (!extend_chunk(func, (uint64_t)func->scratch.used + bytes)) {
         push_chunk(func, (ir_layout){ .size = bytes, .align = 1 }, true);
     }
 }
 
+/**
+ * ir_scratch_release() - Free the scratch back to a mark.
+ * @func: the IR.
+ * @mark: an earlier ir_scratch_mark(); 0 frees all the scratch.
+ *
+ * Frees what was allocated since @mark, and the chunks that held it.
+ */
 void ir_scratch_release(ir_func *func, uint32_t mark)
 {
-    /* a chunk is only made by an allocation, so one that starts at `mark`
-     * holds nothing from before it */
-    while (func->chunk && mark <= func->scratch_base) {
-        struct ir_chunk *chunk = func->chunk;
-        func->chunk = chunk->prev;
-        func->scratch = chunk->prev_scratch;
-        func->scratch_cap = chunk->prev_cap;
-        func->scratch_base -= chunk->prev_used;
+    /* a chunk that starts at or above `mark` holds nothing from before
+     * it, so it is freed: also an empty one made by ir_scratch_reserve(),
+     * whose reservation is then lost */
+    while (func->scratch.chunk && mark <= func->scratch.base) {
+        struct ir_chunk *chunk = func->scratch.chunk;
+        func->scratch.chunk = chunk->prev;
+        func->scratch.buf = chunk->prev_scratch;
+        func->scratch.cap = chunk->prev_cap;
+        func->scratch.base -= chunk->prev_used;
         const wasmc_resize_fn resize = chunk->aux ? func->mem->aux :
                                                     func->mem->work;
         resize(func->mem->ctx, chunk, chunk->size, 0);
     }
-    func->scratch_used = mark - func->scratch_base;
+    func->scratch.used = mark - func->scratch.base;
 }
 
 /* ------------------------------------------------------------------------ */
 /* Blocks                                                                   */
 /* ------------------------------------------------------------------------ */
 
+/**
+ * ir_block_new() - Create a block.
+ * @func: the IR.
+ *
+ * The block is a label: it may be branched to before it is begun.
+ *
+ * Return: the block, or IR_NIL on error (%WASMC_ERR_IR_BLOCKS if
+ * @func's blocks are exhausted).
+ */
 ir_blk ir_block_new(ir_func *func)
 {
     if (func->err) {
         return IR_NIL;
     }
-    if (func->nblocks >= func->max_blocks) {
+    if (func->nblocks >= func->arena.max_blocks) {
         set_err(func, WASMC_ERR_IR_BLOCKS);
         return IR_NIL;
     }
@@ -393,16 +585,32 @@ ir_blk ir_block_new(ir_func *func)
     return ident;
 }
 
+/**
+ * ir_block_end() - Close the open block.
+ * @func: the IR.
+ *
+ * Records where the block's body ends. Does nothing if no block is open.
+ * A block left without a terminator is caught by ir_finalize().
+ */
 void ir_block_end(ir_func *func)
 {
-    if (func->cur == IR_NIL) {
+    if (func->build.cur == IR_NIL) {
         return;
     }
-    func->blocks[func->cur].end = func->ninsn;
-    func->cur = IR_NIL;
-    func->terminated = 0;
+    func->blocks[func->build.cur].end = func->slots.ninsn;
+    func->build.cur = IR_NIL;
+    func->build.terminated = 0;
 }
 
+/**
+ * ir_block_begin() - Start emitting into a block.
+ * @func: the IR.
+ * @blk: the block, from ir_block_new().
+ *
+ * Closes the open block, if any. Blocks are laid out in the order they are
+ * begun. Sets %WASMC_ERR_IR_STATE if @blk does not exist or was already
+ * begun.
+ */
 void ir_block_begin(ir_func *func, ir_blk blk)
 {
     if (func->err) {
@@ -410,17 +618,26 @@ void ir_block_begin(ir_func *func, ir_blk blk)
     }
     ir_block_end(func);
     if (blk >= func->nblocks || func->blocks[blk].first != IR_NIL ||
-        func->nlayout >= func->max_blocks) {
+        func->nlayout >= func->arena.max_blocks) {
         set_err(func, WASMC_ERR_IR_STATE);
         return;
     }
     func->layout[func->nlayout++] = blk;
-    func->blocks[blk].first = func->ninsn;
-    func->cur = blk;
-    func->terminated = 0;
+    func->blocks[blk].first = func->slots.ninsn;
+    func->build.cur = blk;
+    func->build.terminated = 0;
 }
 
-/* Adds the edge from the current block (just terminated) to `dest`. */
+/**
+ * add_edge() - Add a CFG edge from the current block.
+ * @func: the IR.
+ * @dest: the successor.
+ *
+ * Called by the terminators, once the current block is terminated. The
+ * edge goes to the head of @dest's predecessor chain.
+ * Sets %WASMC_ERR_IR_STATE if @dest does not exist, %WASMC_ERR_IR_EDGES if
+ * the edges are exhausted.
+ */
 static void add_edge(ir_func *func, ir_blk dest)
 {
     if (func->err) {
@@ -430,12 +647,12 @@ static void add_edge(ir_func *func, ir_blk dest)
         set_err(func, WASMC_ERR_IR_STATE);
         return;
     }
-    if (func->nedges >= func->max_edges) {
+    if (func->nedges >= func->arena.max_edges) {
         set_err(func, WASMC_ERR_IR_EDGES);
         return;
     }
     uint16_t edge = func->nedges++;
-    func->edges[edge].from = func->cur;
+    func->edges[edge].from = func->build.cur;
     func->edges[edge].next = func->blocks[dest].pred_head;
     func->blocks[dest].pred_head = edge;
     func->blocks[dest].npreds++;
@@ -445,6 +662,13 @@ static void add_edge(ir_func *func, ir_blk dest)
 /* Emission                                                                 */
 /* ------------------------------------------------------------------------ */
 
+/**
+ * emit1() - Emit a one-slot instruction in the open block.
+ * @func: the IR.
+ * @insn: the instruction.
+ *
+ * Return: its slot, or IR_NIL on error.
+ */
 static ir_ref emit1(ir_func *func, ir_insn insn)
 {
     ir_ref ref = alloc_in_block(func, 1);
@@ -454,8 +678,16 @@ static ir_ref emit1(ir_func *func, ir_insn insn)
     return ref;
 }
 
-/* Emit a terminator header followed by `next` ext slots; returns its slot. */
-/* Emits a terminator (with the ext slots of a br_table). */
+/**
+ * emit_term() - Emit the terminator of the open block.
+ * @func: the IR.
+ * @insn: its header.
+ *
+ * Reserves ir_insn_len(@insn) slots: the ext slots of a br_table are left
+ * for the caller to fill. The block is then terminated.
+ *
+ * Return: the slot of the header, or IR_NIL on error.
+ */
 static ir_ref emit_term(ir_func *func, ir_insn insn)
 {
     ir_ref ref = alloc_in_block(func, ir_insn_len(insn));
@@ -463,23 +695,40 @@ static ir_ref emit_term(ir_func *func, ir_insn insn)
         return IR_NIL;
     }
     func->insn[ref] = insn;
-    func->blocks[func->cur].term = ref;
-    func->terminated = 1;
+    func->blocks[func->build.cur].term = ref;
+    func->build.terminated = 1;
     return ref;
 }
 
+/**
+ * ir_emit_param() - Emit a function parameter.
+ * @func: the IR.
+ * @type: its IR_T_* type.
+ * @index: its index among the parameters.
+ *
+ * Return: the value, or IR_NIL on error.
+ */
 ir_ref ir_emit_param(ir_func *func, unsigned type, unsigned index)
 {
     return emit1(func, ir_mk(IR_OP_PARAM, type, 0, index, 0, 0));
 }
 
-/*
- * A constant with header `head` (and, if `wide`, the 64 bits `bits` in its
- * ext slot): an equal one already emitted in the function if const_cache
- * has it, else a new one. Constants have no location (the code generator
+/**
+ * emit_const() - Emit a constant, or reuse an equal one.
+ * @func: the IR.
+ * @head: header of the constant.
+ * @bits: the 64 bits of its ext slot, if @wide.
+ * @wide: it is a CONST64, with an ext slot.
+ * @type: its IR_T_* type, for func->build.const_cache.
+ * @val: its value, for func->build.const_cache.
+ *
+ * An equal constant already emitted in the function is reused if
+ * func->build.const_cache has it. Constants have no location (the code generator
  * rematerializes them at each use), so one in any block serves every
  * block. keccak's main function has 1855 i64.const of 47 values, 3710 of
  * its 8019 slots; nsichneu's 3291 i32.const of 12 values over 759 blocks.
+ *
+ * Return: the constant, or IR_NIL on error.
  */
 static ir_ref emit_const(ir_func *func, ir_insn head, uint64_t bits, bool wide,
                          unsigned type, uint64_t val)
@@ -488,9 +737,10 @@ static ir_ref emit_const(ir_func *func, ir_insn head, uint64_t bits, bool wide,
         return IR_NIL;
     }
     unsigned idx = ir_const_cache_idx(type, val);
-    ir_ref ref = func->const_cache[idx];
-    if (func->cur != IR_NIL && !func->terminated && ref < func->ninsn &&
-        func->insn[ref] == head && (!wide || func->insn[ref + 1] == bits)) {
+    ir_ref ref = func->build.const_cache[idx];
+    if (func->build.cur != IR_NIL && !func->build.terminated &&
+        ref < func->slots.ninsn && func->insn[ref] == head &&
+        (!wide || func->insn[ref + 1] == bits)) {
         return ref;
     }
     ref = alloc_in_block(func, wide ? 2U : 1U);
@@ -501,44 +751,114 @@ static ir_ref emit_const(ir_func *func, ir_insn head, uint64_t bits, bool wide,
     if (wide) {
         func->insn[ref + 1] = bits;
     }
-    func->const_cache[idx] = ref;
+    func->build.const_cache[idx] = ref;
     return ref;
 }
 
+/**
+ * ir_emit_const32() - Emit a 32-bit constant.
+ * @func: the IR.
+ * @type: %IR_T_I32 or %IR_T_F32.
+ * @bits: its bits.
+ *
+ * An equal constant already emitted is returned again (emit_const()).
+ *
+ * Return: the constant, or IR_NIL on error.
+ */
 ir_ref ir_emit_const32(ir_func *func, unsigned type, uint32_t bits)
 {
     return emit_const(func, ir_const_head(0, type, bits), 0, false, type, bits);
 }
 
+/**
+ * ir_emit_i64() - Emit an i64 constant.
+ * @func: the IR.
+ * @bits: its value.
+ *
+ * An equal constant already emitted is returned again (emit_const()).
+ *
+ * Return: the constant, or IR_NIL on error.
+ */
 ir_ref ir_emit_i64(ir_func *func, uint64_t bits)
 {
     return emit_const(func, ir_const_head(1, IR_T_I64, 0), bits, true, IR_T_I64,
                       bits);
 }
 
+/**
+ * ir_emit_f64() - Emit an f64 constant.
+ * @func: the IR.
+ * @bits: its bits.
+ *
+ * An equal constant already emitted is returned again (emit_const()).
+ *
+ * Return: the constant, or IR_NIL on error.
+ */
 ir_ref ir_emit_f64(ir_func *func, uint64_t bits)
 {
     return emit_const(func, ir_const_head(1, IR_T_F64, 0), bits, true, IR_T_F64,
                       bits);
 }
 
+/**
+ * ir_emit_unary() - Emit a unary or conversion operation.
+ * @func: the IR.
+ * @opcode: the IR_OP_* opcode.
+ * @type: the IR_T_* result type.
+ * @op_a: the operand.
+ *
+ * Return: the value, or IR_NIL on error.
+ */
 ir_ref ir_emit_unary(ir_func *func, unsigned opcode, unsigned type, ir_ref op_a)
 {
     return emit1(func, ir_mk(opcode, type, 0, op_a, 0, 0));
 }
 
+/**
+ * ir_emit_binary() - Emit a binary operation.
+ * @func: the IR.
+ * @opcode: the IR_OP_* opcode.
+ * @type: the IR_T_* result type.
+ * @op_a: the first operand.
+ * @op_b: the second operand.
+ *
+ * Return: the value, or IR_NIL on error.
+ */
 ir_ref ir_emit_binary(ir_func *func, unsigned opcode, unsigned type,
                       ir_ref op_a, ir_ref op_b)
 {
     return emit1(func, ir_mk(opcode, type, 0, op_a, op_b, 0));
 }
 
+/**
+ * ir_emit_select() - Emit a select.
+ * @func: the IR.
+ * @type: the IR_T_* result type.
+ * @if_true: the value if @cond is nonzero.
+ * @if_false: the value if @cond is zero.
+ * @cond: the i32 condition.
+ *
+ * Return: the value, or IR_NIL on error.
+ */
 ir_ref ir_emit_select(ir_func *func, unsigned type, ir_ref if_true,
                       ir_ref if_false, ir_ref cond)
 {
     return emit1(func, ir_mk(IR_OP_SELECT, type, 0, if_true, if_false, cond));
 }
 
+/**
+ * ir_emit_load() - Emit a load from the linear memory.
+ * @func: the IR.
+ * @opcode: IR_OP_LOAD..IR_OP_LOAD32_U.
+ * @type: the IR_T_* result type (I32, I64, F32 or F64).
+ * @addr: the i32 address.
+ * @offset: the static offset.
+ *
+ * An offset above UINT16_MAX goes in an ext slot (%IR_FL_WIDE).
+ *
+ * Return: the value, or IR_NIL on error (%WASMC_ERR_IR_STATE for an
+ * @opcode out of range).
+ */
 ir_ref ir_emit_load(ir_func *func, unsigned opcode, unsigned type, ir_ref addr,
                     uint32_t offset)
 {
@@ -558,6 +878,17 @@ ir_ref ir_emit_load(ir_func *func, unsigned opcode, unsigned type, ir_ref addr,
     return ref;
 }
 
+/**
+ * ir_emit_store() - Emit a store to the linear memory.
+ * @func: the IR.
+ * @opcode: IR_OP_STORE..IR_OP_STORE32.
+ * @addr: the i32 address.
+ * @value: the value stored; it gives the stored type.
+ * @offset: the static offset.
+ *
+ * An offset above UINT16_MAX goes in an ext slot (%IR_FL_WIDE). Sets
+ * %WASMC_ERR_IR_STATE for an @opcode out of range or an invalid @value.
+ */
 void ir_emit_store(ir_func *func, unsigned opcode, ir_ref addr, ir_ref value,
                    uint32_t offset)
 {
@@ -582,28 +913,68 @@ void ir_emit_store(ir_func *func, unsigned opcode, ir_ref addr, ir_ref value,
     func->insn[ref + 1] = offset;
 }
 
+/**
+ * ir_emit_mem_size() - Emit memory.size.
+ * @func: the IR.
+ *
+ * Return: the i32 size in pages, or IR_NIL on error.
+ */
 ir_ref ir_emit_mem_size(ir_func *func)
 {
     return emit1(func, ir_mk(IR_OP_MEM_SIZE, IR_T_I32, 0, 0, 0, 0));
 }
 
+/**
+ * ir_emit_mem_grow() - Emit memory.grow.
+ * @func: the IR.
+ * @delta: the i32 number of pages to add.
+ *
+ * Return: the i32 result (old size, or -1), or IR_NIL on error.
+ */
 ir_ref ir_emit_mem_grow(ir_func *func, ir_ref delta)
 {
     return emit1(func, ir_mk(IR_OP_MEM_GROW, IR_T_I32, 0, delta, 0, 0));
 }
 
+/**
+ * ir_emit_global_get() - Emit global.get.
+ * @func: the IR.
+ * @type: the IR_T_* type of the global.
+ * @index: the global index, split over operands b and c (ir_bc32()).
+ *
+ * Return: the value, or IR_NIL on error.
+ */
 ir_ref ir_emit_global_get(ir_func *func, unsigned type, uint32_t index)
 {
     return emit1(func, ir_mk(IR_OP_GLOBAL_GET, type, 0, 0, ir_lo16(index),
                              ir_hi16(index)));
 }
 
+/**
+ * ir_emit_global_set() - Emit global.set.
+ * @func: the IR.
+ * @index: the global index, split over operands b and c (ir_bc32()).
+ * @value: the value stored.
+ */
 void ir_emit_global_set(ir_func *func, uint32_t index, ir_ref value)
 {
     emit1(func, ir_mk(IR_OP_GLOBAL_SET, IR_T_VOID, 0, value, ir_lo16(index),
                       ir_hi16(index)));
 }
 
+/**
+ * ir_emit_call() - Emit a direct call.
+ * @func: the IR.
+ * @type: the IR_T_* result type, or %IR_T_VOID.
+ * @func_index: the callee, split over operands b and c (ir_bc32()).
+ * @args: the arguments.
+ * @nargs: number of @args, at most UINT16_MAX.
+ *
+ * The arguments are packed in the ext slots after the header.
+ *
+ * Return: the call's value (valid, but meaningless as a value, for a void
+ * call), or IR_NIL on error (%WASMC_ERR_IR_STATE if @nargs is too large).
+ */
 ir_ref ir_emit_call(ir_func *func, unsigned type, uint32_t func_index,
                     const ir_ref *args, unsigned nargs)
 {
@@ -625,6 +996,20 @@ ir_ref ir_emit_call(ir_func *func, unsigned type, uint32_t func_index,
     return ref;
 }
 
+/**
+ * ir_emit_call_indirect() - Emit an indirect call through the table.
+ * @func: the IR.
+ * @type: the IR_T_* result type, or %IR_T_VOID.
+ * @type_index: the expected function type.
+ * @table_index: the i32 table index of the callee.
+ * @args: the arguments.
+ * @nargs: number of @args, at most UINT16_MAX.
+ *
+ * As ir_emit_call(), with @table_index in operand b and @type_index in
+ * operand c.
+ *
+ * Return: the call's value, or IR_NIL on error.
+ */
 ir_ref ir_emit_call_indirect(ir_func *func, unsigned type, uint16_t type_index,
                              ir_ref table_index, const ir_ref *args,
                              unsigned nargs)
@@ -647,6 +1032,13 @@ ir_ref ir_emit_call_indirect(ir_func *func, unsigned type, uint16_t type_index,
     return ref;
 }
 
+/**
+ * ir_emit_br() - Terminate the open block with a branch.
+ * @func: the IR.
+ * @target: the successor.
+ *
+ * Registers the CFG edge.
+ */
 void ir_emit_br(ir_func *func, ir_blk target)
 {
     if (emit_term(func, ir_mk(IR_OP_BR, IR_T_VOID, 0, 0, target, 0)) !=
@@ -655,6 +1047,15 @@ void ir_emit_br(ir_func *func, ir_blk target)
     }
 }
 
+/**
+ * ir_emit_br_if() - Terminate the open block with a conditional branch.
+ * @func: the IR.
+ * @cond: the i32 condition.
+ * @if_true: the successor if @cond is nonzero.
+ * @if_false: the successor if @cond is zero.
+ *
+ * Registers the two CFG edges, @if_true first.
+ */
 void ir_emit_br_if(ir_func *func, ir_ref cond, ir_blk if_true, ir_blk if_false)
 {
     if (emit_term(func, ir_mk(IR_OP_BR_IF, IR_T_VOID, 0, cond, if_true,
@@ -664,6 +1065,17 @@ void ir_emit_br_if(ir_func *func, ir_ref cond, ir_blk if_true, ir_blk if_false)
     }
 }
 
+/**
+ * ir_emit_br_table() - Terminate the open block with a br_table.
+ * @func: the IR.
+ * @index: the i32 index.
+ * @targets: the successors, the default last.
+ * @ntargets: number of @targets, default included: 1..UINT16_MAX + 1.
+ *
+ * The targets are packed in the ext slots after the header; operand c
+ * holds @ntargets - 1. Registers one CFG edge per target, duplicates
+ * included. Sets %WASMC_ERR_IR_STATE if @ntargets is out of range.
+ */
 void ir_emit_br_table(ir_func *func, ir_ref index, const ir_blk *targets,
                       unsigned ntargets)
 {
@@ -684,6 +1096,11 @@ void ir_emit_br_table(ir_func *func, ir_ref index, const ir_blk *targets,
     }
 }
 
+/**
+ * ir_emit_return() - Terminate the open block with a return.
+ * @func: the IR.
+ * @value_or_nil: the returned value, or IR_NIL for none.
+ */
 void ir_emit_return(ir_func *func, ir_ref value_or_nil)
 {
     unsigned type = value_or_nil == IR_NIL ? IR_T_VOID :
@@ -691,6 +1108,10 @@ void ir_emit_return(ir_func *func, ir_ref value_or_nil)
     emit_term(func, ir_mk(IR_OP_RETURN, type, 0, value_or_nil, 0, 0));
 }
 
+/**
+ * ir_emit_unreachable() - Terminate the open block with a trap.
+ * @func: the IR.
+ */
 void ir_emit_unreachable(ir_func *func)
 {
     emit_term(func, ir_mk(IR_OP_UNREACHABLE, IR_T_VOID, 0, 0, 0, 0));
@@ -700,6 +1121,20 @@ void ir_emit_unreachable(ir_func *func)
 /* Phis                                                                     */
 /* ------------------------------------------------------------------------ */
 
+/**
+ * ir_phi_new() - Create a phi in a block.
+ * @func: the IR.
+ * @blk: the block.
+ * @type: the IR_T_* type of the phi.
+ *
+ * The phi takes a slot of the phi region, which may move the slot array,
+ * and goes at the head of @blk's phi chain (operand a links the chain).
+ * Its arguments are allocated later, by ir_phi_alloc_args(), once @blk is
+ * sealed.
+ *
+ * Return: the phi, or IR_NIL on error (%WASMC_ERR_IR_STATE if @blk does
+ * not exist).
+ */
 ir_ref ir_phi_new(ir_func *func, ir_blk blk, unsigned type)
 {
     if (func->err) {
@@ -719,6 +1154,18 @@ ir_ref ir_phi_new(ir_func *func, ir_blk blk, unsigned type)
     return ref;
 }
 
+/**
+ * ir_phi_alloc_args() - Allocate the arguments of a phi.
+ * @func: the IR.
+ * @block_phi: the phi and its block, which must be sealed.
+ *
+ * Allocates one argument per predecessor of the block, all IR_NIL, packed
+ * in phi-region slots: operand b of the phi points to them, operand c
+ * holds their number. A block without predecessors gets none.
+ *
+ * Return: %WASMC_OK, or func->err: %WASMC_ERR_IR_STATE if it is not a phi
+ * or its arguments are already allocated, else as alloc_phi().
+ */
 wasmc_err_t ir_phi_alloc_args(ir_func *func, ir_block_phi block_phi)
 {
     if (func->err) {
@@ -745,6 +1192,15 @@ wasmc_err_t ir_phi_alloc_args(ir_func *func, ir_block_phi block_phi)
     return WASMC_OK;
 }
 
+/**
+ * ir_phi_set_arg() - Set an argument of a phi.
+ * @func: the IR.
+ * @slot: the phi and the predecessor index.
+ * @value: the value from that predecessor.
+ *
+ * Sets %WASMC_ERR_IR_STATE if it is not a phi or the index is out of range
+ * (or the arguments are not allocated).
+ */
 void ir_phi_set_arg(ir_func *func, ir_phi_slot slot, ir_ref value)
 {
     ir_insn phi_insn = func->insn[slot.phi];
@@ -755,6 +1211,14 @@ void ir_phi_set_arg(ir_func *func, ir_phi_slot slot, ir_ref value)
     pack_set(&func->insn[ir_b(phi_insn)], slot.pred, value);
 }
 
+/**
+ * ir_phi_arg() - Get an argument of a phi.
+ * @func: the IR.
+ * @slot: the phi and the predecessor index.
+ *
+ * Return: the value from that predecessor; IR_NIL if not set yet, if it is
+ * not a phi or if the index is out of range.
+ */
 ir_ref ir_phi_arg(const ir_func *func, ir_phi_slot slot)
 {
     ir_insn phi_insn = func->insn[slot.phi];
@@ -764,6 +1228,16 @@ ir_ref ir_phi_arg(const ir_func *func, ir_phi_slot slot)
     return pack_get(&func->insn[ir_b(phi_insn)], slot.pred);
 }
 
+/**
+ * ir_resolve() - Follow the forwards of a value.
+ * @func: the IR.
+ * @ref: the value, or IR_NIL.
+ *
+ * Follows the FWD slots from @ref to the value they lead to, then points
+ * each FWD on the way directly at it (path compression).
+ *
+ * Return: the value at the end of the chain; IR_NIL for IR_NIL.
+ */
 ir_ref ir_resolve(ir_func *func, ir_ref ref)
 {
     if (ref == IR_NIL) {
@@ -783,6 +1257,20 @@ ir_ref ir_resolve(ir_func *func, ir_ref ref)
     return cur;
 }
 
+/**
+ * ir_phi_try_trivial() - Remove a phi if it is trivial.
+ * @func: the IR.
+ * @phi: the phi.
+ *
+ * A phi is trivial if all its arguments, self references aside, are the
+ * same value: it becomes a FWD to that value. Operand a (the chain link)
+ * is kept, so the block's phi chain stays walkable until ir_phi_simplify()
+ * unlinks it.
+ *
+ * Return: the value that replaces the phi; IR_NIL if it is not a phi, its
+ * arguments are incomplete, it has two distinct values, or it only refers
+ * to itself (unreachable code: it is kept).
+ */
 ir_ref ir_phi_try_trivial(ir_func *func, ir_ref phi)
 {
     ir_insn phi_insn = func->insn[phi];
@@ -812,10 +1300,23 @@ ir_ref ir_phi_try_trivial(ir_func *func, ir_ref phi)
     /* keep `a` (chain link) so block chains stay walkable until unlinked */
     func->insn[phi] =
         ir_mk(IR_OP_FWD, ir_ty(phi_insn), 0, ir_a(phi_insn), same, 0);
-    func->nfwd++;
+    func->build.nfwd++;
     return same;
 }
 
+/**
+ * ir_phi_try_trivial_reclaim() - Remove a trivial phi and free its slots.
+ * @func: the IR.
+ * @phi: the phi, just completed by its creator.
+ * @blk: its block.
+ *
+ * ir_phi_try_trivial() for a phi nothing else refers to yet (other than
+ * its own arguments): if it is trivial, and it and its argument slots are
+ * still the newest slots of the phi region and it heads @blk's chain, the
+ * slots are freed and it is unlinked from @blk.
+ *
+ * Return: the value that replaces the phi, or IR_NIL if it is kept.
+ */
 ir_ref ir_phi_try_trivial_reclaim(ir_func *func, ir_ref phi, ir_blk blk)
 {
     ir_insn phi_insn = func->insn[phi];
@@ -830,15 +1331,23 @@ ir_ref ir_phi_try_trivial_reclaim(ir_func *func, ir_ref phi, ir_blk blk)
     }
     /* the phi and its arguments are the newest phi-region slots, and the
      * phi heads its block's chain: give them back */
-    if (base == phi + 1U && func->phi_top == (unsigned)base + nslots &&
+    if (base == phi + 1U && func->slots.phi_top == (unsigned)base + nslots &&
         func->blocks[blk].phi_head == phi) {
         func->blocks[blk].phi_head = ir_a(func->insn[phi]);
-        func->phi_top = phi;
-        func->nfwd--;
+        func->slots.phi_top = phi;
+        func->build.nfwd--;
     }
     return same;
 }
 
+/**
+ * ir_phi_simplify() - Remove all trivial phis.
+ * @func: the IR.
+ *
+ * Applies ir_phi_try_trivial() to every phi until nothing changes, which
+ * cascades through loops, then unlinks the forwarded phis from the block
+ * chains. Called by ir_finalize().
+ */
 void ir_phi_simplify(ir_func *func)
 {
     int changed;
@@ -884,12 +1393,23 @@ void ir_phi_simplify(ir_func *func)
 /* Resolve all + finalize                                                   */
 /* ------------------------------------------------------------------------ */
 
-/* `count` refs packed from slot `base` on (call or phi arguments) */
-typedef struct {
+/**
+ * struct pack_list - A packed list of refs (call or phi arguments).
+ * @base: its first slot.
+ * @count: its number of entries.
+ */
+typedef struct pack_list {
     ir_ref base;
     unsigned count;
 } pack_list;
 
+/**
+ * resolve_packed() - Resolve the refs of a packed list.
+ * @func: the IR.
+ * @list: the list.
+ *
+ * Replaces each entry with ir_resolve() of it.
+ */
 static void resolve_packed(ir_func *func, pack_list list)
 {
     ir_insn *base = &func->insn[list.base];
@@ -898,7 +1418,14 @@ static void resolve_packed(ir_func *func, pack_list list)
     }
 }
 
-/* the arguments of the phis of `blk` */
+/**
+ * resolve_phis() - Resolve the arguments of the phis of a block.
+ * @func: the IR.
+ * @blk: the block.
+ *
+ * Forwarded phis, and phis whose arguments were never allocated, are
+ * skipped.
+ */
 static void resolve_phis(ir_func *func, const ir_block *blk)
 {
     for (ir_ref phi = blk->phi_head; phi != IR_NIL;
@@ -913,7 +1440,14 @@ static void resolve_phis(ir_func *func, const ir_block *blk)
     }
 }
 
-/* the value operands of instruction `ref`, call arguments included */
+/**
+ * resolve_operands() - Resolve the value operands of an instruction.
+ * @func: the IR.
+ * @ref: the instruction.
+ *
+ * Rewrites the operands of the opcode's operand mask (ir_op_vmask()) and,
+ * for a call, its packed arguments.
+ */
 static void resolve_operands(ir_func *func, ir_ref ref)
 {
     ir_insn insn = func->insn[ref];
@@ -943,6 +1477,13 @@ static void resolve_operands(ir_func *func, ir_ref ref)
     }
 }
 
+/**
+ * ir_resolve_all() - Rewrite every operand past the forwards.
+ * @func: the IR.
+ *
+ * Resolves the phi arguments and the value operands (call arguments
+ * included) of every laid-out block, so no FWD slot is referenced anymore.
+ */
 void ir_resolve_all(ir_func *func)
 {
     for (unsigned k = 0; k < func->nlayout; k++) {
@@ -955,32 +1496,49 @@ void ir_resolve_all(ir_func *func)
     }
 }
 
-/*
- * Gives back the unused end of the slot array, [phi_top, max_slots): the
- * phi region starts at an estimate (measure.c), which the build may not
- * use. After ir_finalize() the array no longer grows, and the code
- * generator allocates its arrays on top of it, so this lowers the peak.
- * The array is still the newest work block. For less than SHRINK_MIN
- * slots, or if the allocator does not shrink it, it stays as it is.
+/**
+ * shrink_slots() - Give back the unused end of the slot array.
+ * @func: the IR, being finalized.
+ *
+ * Frees [slots.phi_top, slots.max): the phi region starts at an estimate
+ * (measure.c), which the build may not use. After ir_finalize() the array
+ * no longer grows, and the code generator allocates its arrays on top of
+ * it, so this lowers the peak. The array is still the newest work block,
+ * and may move. For less than SHRINK_MIN slots, or if the allocator does
+ * not shrink it, it stays as it is.
  */
 static void shrink_slots(ir_func *func)
 {
     enum { SHRINK_MIN = 64 }; /* slots: 512 bytes */
-    if ((unsigned)func->max_slots - func->phi_top < SHRINK_MIN) {
+    if ((unsigned)func->slots.max - func->slots.phi_top < SHRINK_MIN) {
         return;
     }
-    ir_insn *insn = func->mem->work(func->mem->ctx, func->insn,
-                                    (uint32_t)(func->max_slots * SLOT_SIZE),
-                                    (uint32_t)(func->phi_top * SLOT_SIZE));
+    ir_insn *insn = func->mem->work(
+        func->mem->ctx, func->insn, (uint32_t)(func->slots.max * SLOT_SIZE),
+        (uint32_t)(func->slots.phi_top * SLOT_SIZE));
     if (insn) {
         func->insn = insn;
-        func->max_slots = func->phi_top;
+        func->slots.max = func->slots.phi_top;
     }
 }
 
+/**
+ * ir_finalize() - Finish building the IR.
+ * @func: the IR.
+ *
+ * Closes the open block, checks that every laid-out block has a terminator
+ * and that no branch goes to a block never begun, removes the trivial phis,
+ * resolves the forwards, and gives back the unused end of the slot array
+ * (shrink_slots(), which may move it: re-read func->insn). After this the
+ * IR no longer grows and is ready for passes; scratch chunks come from
+ * wasmc_allocator.work.
+ *
+ * Return: func->err: %WASMC_OK on success, %WASMC_ERR_IR_STATE if the CFG
+ * check fails, or an earlier error.
+ */
 wasmc_err_t ir_finalize(ir_func *func)
 {
-    func->finalized = 1;
+    func->build.finalized = 1;
     if (func->err) {
         return (wasmc_err_t)func->err;
     }
@@ -988,15 +1546,15 @@ wasmc_err_t ir_finalize(ir_func *func)
 
     for (unsigned k = 0; k < func->nlayout; k++) {
         if (func->blocks[func->layout[k]].term == IR_NIL) {
-            set_err(func,
-                    WASMC_ERR_IR_STATE); /* block left without terminator */
+            /* block left without terminator */
+            set_err(func, WASMC_ERR_IR_STATE);
         }
     }
     for (unsigned blk = 0; blk < func->nblocks; blk++) {
         if (func->blocks[blk].first == IR_NIL &&
             func->blocks[blk].npreds != 0) {
-            set_err(func, WASMC_ERR_IR_STATE); /* branch to a block that was
-                                               never emitted */
+            /* branch to a block that was never emitted */
+            set_err(func, WASMC_ERR_IR_STATE);
         }
     }
     if (func->err) {
@@ -1004,7 +1562,7 @@ wasmc_err_t ir_finalize(ir_func *func)
     }
 
     ir_phi_simplify(func);
-    if (func->nfwd) {
+    if (func->build.nfwd) {
         ir_resolve_all(func);
     }
     shrink_slots(func);
@@ -1015,6 +1573,15 @@ wasmc_err_t ir_finalize(ir_func *func)
 /* Queries                                                                  */
 /* ------------------------------------------------------------------------ */
 
+/**
+ * ir_insn_len() - Slots taken by an instruction.
+ * @insn: its header.
+ *
+ * Walk a block body with:
+ * for (i = first; i < end; i += ir_insn_len(func->insn[i])).
+ *
+ * Return: the slots of the header and its ext slots (>= 1).
+ */
 unsigned ir_insn_len(ir_insn insn)
 {
     unsigned opcode = ir_op(insn);
@@ -1036,6 +1603,13 @@ unsigned ir_insn_len(ir_insn insn)
     }
 }
 
+/**
+ * ir_defines_value() - Whether an instruction defines an SSA value.
+ * @insn: its header.
+ *
+ * Return: nonzero for a typed instruction other than NOP, FWD, a
+ * terminator, a store or global.set; 0 otherwise.
+ */
 int ir_defines_value(ir_insn insn)
 {
     unsigned opcode = ir_op(insn);
@@ -1051,6 +1625,15 @@ int ir_defines_value(ir_insn insn)
     return ir_ty(insn) != IR_T_VOID;
 }
 
+/**
+ * ir_kill() - Replace an instruction with a NOP.
+ * @func: the IR.
+ * @ref: the instruction.
+ *
+ * The NOP covers all the instruction's slots, so the body stays walkable.
+ * Sets %WASMC_ERR_IR_STATE for a terminator, a phi, a FWD or a constant
+ * (the emitters share an equal constant among its uses).
+ */
 void ir_kill(ir_func *func, ir_ref ref)
 {
     ir_insn insn = func->insn[ref];
@@ -1064,6 +1647,13 @@ void ir_kill(ir_func *func, ir_ref ref)
         ir_mk(IR_OP_NOP, IR_T_VOID, 0, ir_insn_len(insn) - 1U, 0, 0);
 }
 
+/**
+ * ir_mem_offset() - Static offset of a load or store.
+ * @func: the IR.
+ * @ref: the load or store.
+ *
+ * Return: the offset, from the ext slot if %IR_FL_WIDE, else operand c.
+ */
 uint32_t ir_mem_offset(const ir_func *func, ir_ref ref)
 {
     ir_insn insn = func->insn[ref];
@@ -1073,6 +1663,14 @@ uint32_t ir_mem_offset(const ir_func *func, ir_ref ref)
     return ir_c(insn);
 }
 
+/**
+ * ir_call_arg() - An argument of a call.
+ * @func: the IR.
+ * @call: the CALL or CALL_INDIRECT.
+ * @idx: the argument index.
+ *
+ * Return: the argument, or IR_NIL if @idx is out of range.
+ */
 ir_ref ir_call_arg(const ir_func *func, ir_ref call, unsigned idx)
 {
     if (idx >= ir_a(func->insn[call])) {
@@ -1081,6 +1679,14 @@ ir_ref ir_call_arg(const ir_func *func, ir_ref call, unsigned idx)
     return pack_get(&func->insn[call + 1], idx);
 }
 
+/**
+ * ir_succ_count() - Number of successors of a block.
+ * @func: the IR.
+ * @blk: the block.
+ *
+ * Return: the successors named by its terminator (br_table targets counted
+ * with repeats); 0 for return, unreachable or no terminator.
+ */
 unsigned ir_succ_count(const ir_func *func, ir_blk blk)
 {
     ir_ref tmp = func->blocks[blk].term;
@@ -1099,6 +1705,14 @@ unsigned ir_succ_count(const ir_func *func, ir_blk blk)
     }
 }
 
+/**
+ * ir_succ() - A successor of a block.
+ * @func: the IR.
+ * @blk: the block.
+ * @idx: the successor index, in terminator order.
+ *
+ * Return: the successor, or IR_NIL if @idx is out of range.
+ */
 ir_blk ir_succ(const ir_func *func, ir_blk blk, unsigned idx)
 {
     ir_ref tmp = func->blocks[blk].term;
@@ -1116,6 +1730,16 @@ ir_blk ir_succ(const ir_func *func, ir_blk blk, unsigned idx)
     }
 }
 
+/**
+ * ir_pred() - A predecessor of a block.
+ * @func: the IR.
+ * @pos: the block and the predecessor index, in pred-chain (phi-argument)
+ *     order.
+ *
+ * Walks the predecessor chain: O(@pos.idx).
+ *
+ * Return: the predecessor, or IR_NIL if the index is out of range.
+ */
 ir_blk ir_pred(const ir_func *func, ir_pred_pos pos)
 {
     unsigned idx = pos.idx;
@@ -1129,6 +1753,13 @@ ir_blk ir_pred(const ir_func *func, ir_pred_pos pos)
     return IR_NIL;
 }
 
+/**
+ * ir_first_pred() - The first predecessor of a block.
+ * @func: the IR.
+ * @blk: the block.
+ *
+ * Return: the predecessor, or IR_NIL if none.
+ */
 ir_blk ir_first_pred(const ir_func *func, ir_blk blk)
 {
     return ir_pred(func, (ir_pred_pos){ .blk = blk, .idx = 0 });
@@ -1145,6 +1776,11 @@ static const char *const op_names[IR_OP__COUNT] = { IR_OPCODES(IR_X_NAME) };
 
 static const char *const ty_names[] = { "void", "i32", "i64", "f32", "f64" };
 
+/**
+ * put_ref() - Print a value ref.
+ * @out: the stream.
+ * @ref: the ref: printed as "v<ref>", or "nil".
+ */
 static void put_ref(FILE *out, ir_ref ref)
 {
     if (ref == IR_NIL) {
@@ -1154,7 +1790,15 @@ static void put_ref(FILE *out, ir_ref ref)
     }
 }
 
-/* the callee and the arguments of a call or call_indirect */
+/**
+ * dump_call() - Print the operands of a call or call_indirect.
+ * @func: the IR.
+ * @ref: the call.
+ * @out: the stream.
+ *
+ * Prints the callee (function index, or type index and table index), then
+ * the arguments.
+ */
 static void dump_call(const ir_func *func, ir_ref ref, FILE *out)
 {
     ir_insn insn = func->insn[ref];
@@ -1172,6 +1816,14 @@ static void dump_call(const ir_func *func, ir_ref ref, FILE *out)
     fputs(ir_a(insn) ? ")" : " ()", out);
 }
 
+/**
+ * dump_br_table() - Print the operands of a br_table.
+ * @func: the IR.
+ * @ref: the br_table.
+ * @out: the stream.
+ *
+ * Prints the index, then the targets, the default last.
+ */
 static void dump_br_table(const ir_func *func, ir_ref ref, FILE *out)
 {
     ir_insn insn = func->insn[ref];
@@ -1184,7 +1836,15 @@ static void dump_br_table(const ir_func *func, ir_ref ref, FILE *out)
     fputs("] (last = default)", out);
 }
 
-/* the value operands of the instruction (its opcode's operand mask) */
+/**
+ * dump_operands() - Print the value operands of an instruction.
+ * @func: the IR.
+ * @ref: the instruction.
+ * @out: the stream.
+ *
+ * Prints the operands of the opcode's operand mask, and the offset of a
+ * load or store.
+ */
 static void dump_operands(const ir_func *func, ir_ref ref, FILE *out)
 {
     ir_insn insn = func->insn[ref];
@@ -1210,6 +1870,12 @@ static void dump_operands(const ir_func *func, ir_ref ref, FILE *out)
     }
 }
 
+/**
+ * dump_insn() - Print one instruction, on a line.
+ * @func: the IR.
+ * @ref: the instruction.
+ * @out: the stream.
+ */
 static void dump_insn(const ir_func *func, ir_ref ref, FILE *out)
 {
     ir_insn insn = func->insn[ref];
@@ -1267,12 +1933,22 @@ static void dump_insn(const ir_func *func, ir_ref ref, FILE *out)
     fputc('\n', out);
 }
 
+/**
+ * ir_dump() - Print the IR, for debugging.
+ * @func: the IR, possibly still being built.
+ * @out: the stream.
+ *
+ * Prints a summary line, then each laid-out block with its predecessors,
+ * phis (forwarded ones as fwd) and instructions, NOPs skipped. A block
+ * still open is printed up to the last slot emitted.
+ */
 void ir_dump(const ir_func *func, FILE *out)
 {
     fprintf(out,
             "; slots: %u low + %u phi of %u, blocks %u, edges %u, err %u\n",
-            func->ninsn, (unsigned)(func->phi_top - func->phi_base),
-            func->max_slots, func->nblocks, func->nedges, func->err);
+            func->slots.ninsn,
+            (unsigned)(func->slots.phi_top - func->slots.phi_base),
+            func->slots.max, func->nblocks, func->nedges, func->err);
     for (unsigned k = 0; k < func->nlayout; k++) {
         ir_blk blk_id = func->layout[k];
         const ir_block *blk = &func->blocks[blk_id];
@@ -1300,7 +1976,7 @@ void ir_dump(const ir_func *func, FILE *out)
             }
             fputs("]\n", out);
         }
-        unsigned end = blk->end == IR_NIL ? func->ninsn :
+        unsigned end = blk->end == IR_NIL ? func->slots.ninsn :
                                             blk->end; /* block still open */
         for (unsigned i = blk->first; i < end;
              i += ir_insn_len(func->insn[i])) {

@@ -262,10 +262,10 @@ static void print_stats(wc_run *run, uint32_t funcidx, const wmeasure_t *meas,
            meas->nwritten);
     print_pair(func->nblocks, meas->blocks);
     print_pair(func->nedges, meas->edges);
-    print_pair(func->ninsn, meas->insn_slots);
-    print_pair((uint32_t)(func->phi_top - func->phi_base),
-               (uint32_t)(func->max_slots - func->phi_base));
-    printf(" %5u %8u %8u\n", func->phi_grows, func->scratch_peak,
+    print_pair(func->slots.ninsn, meas->insn_slots);
+    print_pair((uint32_t)(func->slots.phi_top - func->slots.phi_base),
+               (uint32_t)(func->slots.max - func->slots.phi_base));
+    printf(" %5u %8u %8u\n", func->slots.phi_grows, func->scratch.peak,
            run->func_peak);
 }
 

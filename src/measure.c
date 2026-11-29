@@ -32,7 +32,7 @@
 
 /*
  * The IR builder shares a constant equal to one already emitted in the
- * function (ir.h, ir_func.const_cache): a direct-mapped cache of recent
+ * function (ir.h, ir_func.build.const_cache): a direct-mapped cache of recent
  * constants. This pass simulates it, with the same entries
  * (ir_const_cache_idx()), on every constant it reads, the unreachable ones
  * included, to count a cached one as free. The count stays an upper bound:
