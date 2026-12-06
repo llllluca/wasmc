@@ -14,7 +14,7 @@
  * wast2json (see `make test`).
  *
  *   run_tests [-v|--verbose] [--no-rvc] [--stress-regs] [--long-branches]
- *             file.json ...
+ *             [--work-size BYTES] file.json ...
  *   run_tests -h|--help
  *
  * Without arguments, prints the help like -h.
@@ -34,6 +34,12 @@
  * [ERROR]. A module with imports is not detected: WAMR instantiates it
  * with unlinked functions and crashes if one is called.
  *
+ * With --work-size, every module is compiled with wasmc's static allocator
+ * (wasmc/static_alloc.h) in one buffer of that size, as on a device,
+ * instead of the contract-checking heap allocator below. After every
+ * module that compiles, it is compiled once more in a buffer too small for
+ * it, which must fail cleanly with WASMC_ERR_OUT_OF_MEMORY.
+ *
  * JSON is parsed with jsmn (https://github.com/zserge/jsmn).
  *
  * Exit status (enum exit_code):
@@ -50,6 +56,7 @@
  * With 0, 1 and 2 all files are run and the TOTAL line is printed.
  */
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -65,6 +72,7 @@
 #include "jsmn.h"
 #pragma GCC diagnostic pop
 #include "wasm_export.h"
+#include "wasmc/static_alloc.h"
 #include "wasmc/wasmc.h"
 
 #define STACK_SIZE (64u * 1024u) /* WAMR exec env stack              */
@@ -83,6 +91,8 @@ static const char *file_name; /* .wast file being run, for messages */
 static int color_out, color_err; /* stdout/stderr is a terminal */
 static int verbose; /* -v: also print [SUCCESS] lines */
 static uint32_t compile_flags; /* WASMC_OPT_* of every compilation */
+static uint32_t work_size; /* --work-size: bytes of work_buf, 0 for heap */
+static uint8_t *work_buf; /* --work-size: the static allocator's buffer */
 
 enum { LOG_SUCCESS, LOG_FAILED, LOG_ERROR };
 
@@ -528,7 +538,9 @@ static void module_close(void)
     if (cur.module) {
         wasm_runtime_unload(cur.module);
     }
-    free(cur.aot);
+    if (!work_size) { /* else the AOT file is in work_buf */
+        free(cur.aot);
+    }
     memset(&cur, 0, sizeof cur);
 }
 
@@ -700,8 +712,40 @@ static void *heap_out(void *ctx, void *ptr, uint32_t old_size,
 }
 
 /*
- * Compiles a wasm binary with wasmc, its memory from the heap. Returns the
- * AOT file, malloc'd, or NULL with the error in err.
+ * --work-size: after a successful compilation that took `need` bytes at
+ * once (at least its work peak), compiles the module again in a buffer of
+ * half that, of its own: the call must fail with WASMC_ERR_OUT_OF_MEMORY,
+ * at whatever allocation runs out. Returns 1 if it does, else 0 with the
+ * error in err.
+ */
+static int check_out_of_memory(const uint8_t *wasm, uint32_t len, uint32_t need,
+                               char *err, size_t err_len)
+{
+    const uint32_t small = need / 2;
+    uint8_t *buf = malloc(small ? small : 1);
+    if (!buf) {
+        report(LOG_ERROR, 0, "out of memory");
+        exit(EXIT_FATAL);
+    }
+    wasmc_allocator mem;
+    wasmc_static_allocator(&mem, buf, small);
+    wasmc_result res;
+    wasmc_err_t e = wasmc_compile(wasm, len, &mem, compile_flags, &res);
+    free(buf);
+    if (e == WASMC_ERR_OUT_OF_MEMORY) {
+        return 1;
+    }
+    snprintf(err, err_len,
+             "static allocator: %" PRIu32 " bytes of %" PRIu32
+             " needed gave \"%s\", not out of memory",
+             small, need, wasmc_strerror(e));
+    return 0;
+}
+
+/*
+ * Compiles a wasm binary with wasmc, its memory from the heap, or with
+ * --work-size from work_buf. Returns the AOT file (malloc'd, or in
+ * work_buf), or NULL with the error in err.
  */
 static uint8_t *compile(const uint8_t *wasm, uint32_t len, uint32_t *aot_len,
                         char *err, size_t err_len)
@@ -711,10 +755,19 @@ static uint8_t *compile(const uint8_t *wasm, uint32_t len, uint32_t *aot_len,
         .aux = heap_aux,
         .out = heap_out,
     };
+    wasmc_allocator mem = heap;
+    if (work_size) {
+        wasmc_static_allocator(&mem, work_buf, work_size);
+    }
     wasmc_result res;
-    wasmc_err_t e = wasmc_compile(wasm, len, &heap, compile_flags, &res);
+    wasmc_err_t e = wasmc_compile(wasm, len, &mem, compile_flags, &res);
     if (work_blocks.count || aux_blocks.count) {
         contract_broken("blocks left after the call");
+    }
+    if (e == WASMC_ERR_OUT_OF_MEMORY && work_size) {
+        snprintf(err, err_len, "%s (--work-size %" PRIu32 ")",
+                 wasmc_strerror(e), work_size);
+        return NULL;
     }
     if (e != WASMC_OK && res.func_index == WASMC_NO_FUNC) {
         snprintf(err, err_len, "%s", wasmc_strerror(e));
@@ -724,6 +777,13 @@ static uint8_t *compile(const uint8_t *wasm, uint32_t len, uint32_t *aot_len,
         snprintf(err, err_len, "%s (function %" PRIu32 ")", wasmc_strerror(e),
                  res.func_index);
         return NULL;
+    }
+    if (work_size) {
+        const uint32_t need = res.work_peak > res.out_size ? res.work_peak :
+                                                             res.out_size;
+        if (!check_out_of_memory(wasm, len, need, err, err_len)) {
+            return NULL;
+        }
     }
     *aot_len = res.out_size;
     return res.out;
@@ -1190,6 +1250,29 @@ static int run_file(const char *path)
 }
 
 /**
+ * parse_size() - Read the size of --work-size.
+ * @text: the argument: decimal, 0x hexadecimal or 0 octal, as strtoul().
+ * @size: set to the size on success.
+ *
+ * Return: 1 if @text is all a number from 1 to UINT32_MAX (no sign, no
+ * trailing characters), else 0.
+ */
+static int parse_size(const char *text, uint32_t *size)
+{
+    char *end;
+    if (text[0] < '0' || text[0] > '9') { /* strtoul() takes "-1", " 1" */
+        return 0;
+    }
+    errno = 0;
+    const unsigned long value = strtoul(text, &end, 0);
+    if (errno || *end != '\0' || value == 0 || value > UINT32_MAX) {
+        return 0;
+    }
+    *size = (uint32_t)value;
+    return 1;
+}
+
+/**
  * usage() - Print the command line help.
  * @out: stream to print to (stdout for -h, stderr for a usage error)
  */
@@ -1197,7 +1280,7 @@ static void usage(FILE *out)
 {
     fputs("usage: run_tests [-v|--verbose] [--no-rvc] [--stress-regs] "
           "[--long-branches]\n"
-          "                 file.json [file.json ...]\n"
+          "                 [--work-size BYTES] file.json [file.json ...]\n"
           "       run_tests -h|--help\n"
           "\n"
           "Run WebAssembly spec tests (wast2json output) with wasmc and "
@@ -1208,6 +1291,9 @@ static void usage(FILE *out)
           "  --no-rvc       compile without compressed instructions (RV32IM)\n"
           "  --stress-regs  compile allocating from very few registers\n"
           "  --long-branches compile with the long branch forms everywhere\n"
+          "  --work-size BYTES  compile with the static allocator in one\n"
+          "                 buffer of BYTES, and check that half of what\n"
+          "                 each module needs runs out of memory cleanly\n"
           "  -h, --help     print this help and exit\n"
           "  --             end of options\n"
           "\n"
@@ -1239,6 +1325,14 @@ int main(int argc, char **argv)
             compile_flags |= WASMC_OPT_STRESS_REGS;
         } else if (!strcmp(argv[first], "--long-branches")) {
             compile_flags |= WASMC_OPT_LONG_BRANCHES;
+        } else if (!strcmp(argv[first], "--work-size")) {
+            if (first + 1 == argc || !parse_size(argv[first + 1], &work_size)) {
+                report(LOG_ERROR, 0,
+                       "--work-size: give a size in bytes"
+                       " (1 to 4294967295)");
+                return EXIT_FATAL;
+            }
+            first++;
         } else if (!strcmp(argv[first], "-h") ||
                    !strcmp(argv[first], "--help")) {
             usage(stdout);
@@ -1255,6 +1349,10 @@ int main(int argc, char **argv)
     if (first >= argc) {
         report(LOG_ERROR, 0, "no input files");
         usage(stderr);
+        return EXIT_FATAL;
+    }
+    if (work_size && !(work_buf = malloc(work_size))) {
+        report(LOG_ERROR, 0, "out of memory");
         return EXIT_FATAL;
     }
     if (!wasm_runtime_init()) {
@@ -1282,6 +1380,7 @@ int main(int argc, char **argv)
     putchar('\n');
     summary("TOTAL", 0, files, total.passed, total.failed, total.errors);
     wasm_runtime_destroy();
+    free(work_buf);
     if (total.errors) {
         return EXIT_ERROR;
     }

@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /*
- * rvc_stats.h - Why instructions are not compressed (--rvc-stats).
+ * rvc_stats.h - Why instructions are not compressed (--stats).
  *
  * A host debugging aid (-DIR_ENABLE_DUMP): the AOT writer passes every
  * instruction offered for compression (aotw_emit()) to rvc_stats_add(),

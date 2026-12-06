@@ -8,7 +8,9 @@ usage: $(basename "$0") RUN_TESTS OUT_DIR
 
 Convert the spec tests (tests/*.wast) to JSON in OUT_DIR, then run them with
 the riscv32 RUN_TESTS binary under qemu-riscv32 in four code modes: default
-(RV32IMC), --no-rvc, --stress-regs and --long-branches.
+(RV32IMC), --no-rvc, --stress-regs and --long-branches; then once more with
+the static allocator in one buffer (--work-size), checking also that a
+buffer too small for a module runs out of memory cleanly.
 
 Needs wast2json (wabt) and qemu-riscv32.
 
@@ -45,6 +47,9 @@ for tool in wast2json qemu-riscv32; do
     fi
 done
 
+# the buffer of the --work-size run: room for any spec-test module
+work_size=1048576
+
 set -e
 
 mkdir -p "$out"
@@ -59,3 +64,5 @@ echo "== again allocating from very few registers (--stress-regs) =="
 qemu-riscv32 "$run_tests" --stress-regs "$out"/*.json
 echo "== again with the long branch forms everywhere (--long-branches) =="
 qemu-riscv32 "$run_tests" --long-branches "$out"/*.json
+echo "== again with the static allocator in one buffer (--work-size $work_size) =="
+qemu-riscv32 "$run_tests" --work-size $work_size "$out"/*.json

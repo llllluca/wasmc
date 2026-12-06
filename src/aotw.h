@@ -50,7 +50,7 @@
  * @dry_start: @pos at aotw_dry_begin(), restored by aotw_dry_end().
  * @rvc: 1: aotw_emit() writes the compressed form (RV32C) of the
  *     instructions that have one, and the target info says so.
- * @stats: --rvc-stats: counters of the compression misses, NULL if not
+ * @stats: --stats: counters of the compression misses, NULL if not
  *     wanted (only in builds with -DIR_ENABLE_DUMP). Set by the caller after
  *     aotw_begin().
  * @text_size_pos: offset of the text section's size field.

@@ -1371,7 +1371,7 @@ void aotw_emit(aotw_t *writer, uint32_t insn)
 {
     uint16_t half;
 #ifdef IR_ENABLE_DUMP
-    if (writer->stats && !writer->dry) {
+    if (writer->stats && writer->rvc && !writer->dry) {
         rvc_stats_add(writer->stats, insn);
     }
 #endif

@@ -27,6 +27,7 @@
 
 #ifdef IR_ENABLE_DUMP
 #include <stdio.h>
+#include <string.h>
 #endif
 
 /* the first size of the validator's stacks; doubled while they overflow */
@@ -46,6 +47,8 @@
  * @caps: the validator's stack high-water marks.
  * @writer: the AOT writer.
  * @stats_head: --stats: the table's header is printed.
+ * @stats_rows: --stats: the rows printed.
+ * @stats_sum: --stats: the column totals (scratch and work: the largest).
  */
 typedef struct {
     const wdec_module_t *module;
@@ -61,6 +64,11 @@ typedef struct {
     bool presize; /* aotw_reserve() before each function (not OUT_IN_PLACE) */
 #ifdef IR_ENABLE_DUMP
     bool stats_head;
+    uint32_t stats_rows;
+    struct {
+        uint32_t body, blocks[2], edges[2], insns[2], phis[2], grows;
+        uint32_t scratch, work;
+    } stats_sum;
 #endif
 } wc_run;
 
@@ -236,12 +244,104 @@ static ir_limits func_limits(const wmeasure_t *meas)
 }
 
 #ifdef IR_ENABLE_DUMP
-/* --stats: one "used/reserved" column of the table */
+/* --stats: the widths of the function table's columns, and of its three
+ * groups (wasm: 3 numbers, IR: 5 pairs, work: 2 numbers) */
+enum {
+    ST_W_FUNC = 5,
+    ST_W_NUM = 7,
+    ST_W_PAIR = 7,
+    ST_W_WASM = (3 * ST_W_NUM) + 2,
+    ST_W_IR = (5 * ST_W_PAIR) + 4,
+    ST_W_WORK = (2 * ST_W_NUM) + 1,
+    ST_W_ALL = ST_W_FUNC + 2 + ST_W_WASM + 2 + ST_W_IR + 2 + ST_W_WORK,
+};
+
+/* --stats: one IR column of the table: "used" if it is all that was
+ * reserved, else "used/reserved" */
 static void print_pair(uint32_t used, uint32_t reserved)
 {
     char pair[sizeof "4294967295/4294967295"];
-    snprintf(pair, sizeof pair, "%u/%u", used, reserved);
-    printf(" %11s", pair);
+    if (used == reserved) {
+        snprintf(pair, sizeof pair, "%u", used);
+    } else {
+        snprintf(pair, sizeof pair, "%u/%u", used, reserved);
+    }
+    printf(" %*s", ST_W_PAIR, pair);
+}
+
+static void print_dashes(unsigned width)
+{
+    for (unsigned i = 0; i < width; i++) {
+        putchar('-');
+    }
+}
+
+/* --stats: a group's title over its columns, "  -- title -----" */
+static void print_group(const char *title, unsigned width)
+{
+    printf("  -- %s ", title);
+    print_dashes(width - 4U - (unsigned)strlen(title));
+}
+
+static void print_rule(void)
+{
+    printf("  ");
+    print_dashes(ST_W_ALL);
+    printf("\n");
+}
+
+/* --stats: a section title, "== Title =====...", 80 columns wide */
+static void print_title(const char *title)
+{
+    static const char bar[] = "================================================"
+                              "================================";
+    const int pad = 80 - 4 - (int)strlen(title);
+    printf("== %s %.*s\n\n", title, pad > 0 ? pad : 0, bar);
+}
+
+/* --stats: the header of the function table */
+static void print_stats_head(void)
+{
+    static const char *const legend[] = {
+        "  One row per compiled function. Sizes in bytes.",
+        "",
+        "  func         function index (imported functions come first)",
+        "",
+        "  wasm: the function in the module",
+        "    body       code size",
+        "    locals     parameters + declared locals",
+        "    written    locals assigned by local.set / local.tee",
+        "",
+        "  IR: the SSA form the compiler builds from it",
+        "    blocks     basic blocks",
+        "    edges      jumps between blocks",
+        "    insns      instruction slots",
+        "    phis       phi slots",
+        "    grows      times the phi slots ran out and were enlarged",
+        "    \"6/18\": 6 used of 18 reserved (shown only when they differ)",
+        "",
+        "  work: compiler memory (the AOT file not counted)",
+        "    scratch    peak of the IR's temporary tables",
+        "    peak       peak of all work memory, scratch included",
+        "",
+        "  total        sums; for scratch and peak, the largest",
+    };
+    print_title("Functions");
+    for (size_t i = 0; i < sizeof legend / sizeof legend[0]; i++) {
+        printf("%s\n", legend[i]);
+    }
+    printf("\n");
+    printf("  %*s", ST_W_FUNC, "");
+    print_group("wasm", ST_W_WASM);
+    print_group("IR", ST_W_IR);
+    print_group("work", ST_W_WORK);
+    printf("\n");
+    printf("  %*s  %*s %*s %*s  %*s %*s %*s %*s %*s  %*s %*s\n", ST_W_FUNC,
+           "func", ST_W_NUM, "body", ST_W_NUM, "locals", ST_W_NUM, "written",
+           ST_W_PAIR, "blocks", ST_W_PAIR, "edges", ST_W_PAIR, "insns",
+           ST_W_PAIR, "phis", ST_W_PAIR, "grows", ST_W_NUM, "scratch", ST_W_NUM,
+           "peak");
+    print_rule();
 }
 
 /* --stats: the table row of the compiled function, measured vs actual
@@ -251,22 +351,58 @@ static void print_stats(wc_run *run, uint32_t funcidx, const wmeasure_t *meas,
                         const ir_build *build)
 {
     const ir_func *func = &build->func;
+    const uint32_t phis =
+        (uint32_t)(func->slots.phi_top - func->slots.phi_base);
+    const uint32_t phis_res =
+        (uint32_t)(func->slots.max - func->slots.phi_base);
     if (!run->stats_head) {
         run->stats_head = true;
-        printf("functions (x/y: used/reserved, sizes in bytes)\n");
-        printf("%5s %7s %6s %7s %11s %11s %11s %11s %5s %8s %8s\n", "func",
-               "body", "locals", "written", "blocks", "edges", "insn slots",
-               "phi slots", "grows", "scratch", "work");
+        print_stats_head();
     }
-    printf("%5u %7u %6u %7u", funcidx, meas->body_size, meas->nlocals,
-           meas->nwritten);
+    printf("  %*u  %*u %*u %*u ", ST_W_FUNC, funcidx, ST_W_NUM, meas->body_size,
+           ST_W_NUM, meas->nlocals, ST_W_NUM, meas->nwritten);
     print_pair(func->nblocks, meas->blocks);
     print_pair(func->nedges, meas->edges);
     print_pair(func->slots.ninsn, meas->insn_slots);
-    print_pair((uint32_t)(func->slots.phi_top - func->slots.phi_base),
-               (uint32_t)(func->slots.max - func->slots.phi_base));
-    printf(" %5u %8u %8u\n", func->slots.phi_grows, func->scratch.peak,
-           run->func_peak);
+    print_pair(phis, phis_res);
+    printf(" %*u  %*u %*u\n", ST_W_PAIR, func->slots.phi_grows, ST_W_NUM,
+           func->scratch.peak, ST_W_NUM, run->func_peak);
+
+    run->stats_rows++;
+    run->stats_sum.body += meas->body_size;
+    run->stats_sum.blocks[0] += func->nblocks;
+    run->stats_sum.blocks[1] += meas->blocks;
+    run->stats_sum.edges[0] += func->nedges;
+    run->stats_sum.edges[1] += meas->edges;
+    run->stats_sum.insns[0] += func->slots.ninsn;
+    run->stats_sum.insns[1] += meas->insn_slots;
+    run->stats_sum.phis[0] += phis;
+    run->stats_sum.phis[1] += phis_res;
+    run->stats_sum.grows += func->slots.phi_grows;
+    if (func->scratch.peak > run->stats_sum.scratch) {
+        run->stats_sum.scratch = func->scratch.peak;
+    }
+    if (run->func_peak > run->stats_sum.work) {
+        run->stats_sum.work = run->func_peak;
+    }
+}
+
+/* --stats: the totals under the function table (sums; the work columns:
+ * the largest), if it has more than one row */
+static void print_stats_total(const wc_run *run)
+{
+    if (run->stats_rows < 2U) {
+        return;
+    }
+    print_rule();
+    printf("  %*s  %*u %*s %*s ", ST_W_FUNC, "total", ST_W_NUM,
+           run->stats_sum.body, ST_W_NUM, "", ST_W_NUM, "");
+    print_pair(run->stats_sum.blocks[0], run->stats_sum.blocks[1]);
+    print_pair(run->stats_sum.edges[0], run->stats_sum.edges[1]);
+    print_pair(run->stats_sum.insns[0], run->stats_sum.insns[1]);
+    print_pair(run->stats_sum.phis[0], run->stats_sum.phis[1]);
+    printf(" %*u  %*u %*u\n", ST_W_PAIR, run->stats_sum.grows, ST_W_NUM,
+           run->stats_sum.scratch, ST_W_NUM, run->stats_sum.work);
 }
 
 /* --dump-ir: the IR of the function, a blank line after all but the last */
@@ -379,7 +515,7 @@ static wasmc_err_t compile_module(wc_run *run)
     uint32_t out_size = 0;
     aotw_t writer;
 #ifdef IR_ENABLE_DUMP
-    rvc_stats rvc_counts = { 0 }; /* --rvc-stats */
+    rvc_stats rvc_counts = { 0 }; /* --stats */
 #endif
     run->writer = &writer;
     wasmc_err_t err = aotw_begin(&writer, run->module, &run->mem, data,
@@ -388,7 +524,7 @@ static wasmc_err_t compile_module(wc_run *run)
         goto error;
     }
 #ifdef IR_ENABLE_DUMP
-    if (run->flags & WASMC_OPT_RVC_STATS) {
+    if (run->flags & WASMC_OPT_STATS) {
         writer.stats = &rvc_counts;
     }
 #endif
@@ -412,6 +548,7 @@ static wasmc_err_t compile_module(wc_run *run)
     }
 #ifdef IR_ENABLE_DUMP
     if (writer.stats) {
+        print_stats_total(run);
         rvc_stats_print(writer.stats);
     }
 #endif
