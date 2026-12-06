@@ -119,8 +119,6 @@ typedef struct {
  * @bounds: Emit software bounds checks.
  * @aux_check: Emit the aux stack check.
  * @stress_regs: WASMC_OPT_STRESS_REGS: allocate from the stress lists.
- * @fwd_cjumps: Forward jumps may be compressed (not
- *   WASMC_OPT_NO_FWD_CJUMPS).
  * @long_branches: WASMC_OPT_LONG_BRANCHES: never use the short branch
  *   forms (testing).
  */
@@ -128,7 +126,6 @@ typedef struct {
     int bounds;
     int aux_check;
     int stress_regs;
-    int fwd_cjumps;
     int long_branches;
 } em_options;
 
@@ -775,8 +772,7 @@ static void bind_br(em_t *ctx, uint32_t site);
 static uint32_t fwd_bound_from(const em_t *ctx, ir_blk from,
                                uint32_t dry_target)
 {
-    if (!ctx->dry.replay || !ctx->opt.fwd_cjumps || from == IR_NIL ||
-        dry_target == NO_POS) {
+    if (!ctx->dry.replay || from == IR_NIL || dry_target == NO_POS) {
         return UINT32_MAX;
     }
     const uint32_t from_off = ctx->dry.blk[from];
@@ -5192,7 +5188,6 @@ static void em_init(em_t *ctx, ir_func *func, const wdec_module_t *mod,
     ctx->opt.bounds = !(flags & WASMC_OPT_NO_BOUNDS_CHECKS);
     ctx->opt.aux_check = !(flags & WASMC_OPT_NO_AUX_STACK_CHECK);
     ctx->opt.stress_regs = (flags & WASMC_OPT_STRESS_REGS) != 0;
-    ctx->opt.fwd_cjumps = !(flags & WASMC_OPT_NO_FWD_CJUMPS);
     ctx->opt.long_branches = (flags & WASMC_OPT_LONG_BRANCHES) != 0;
 }
 

@@ -161,13 +161,16 @@ make test
 The last line should report every file passed:
 
 ```
-[TOTAL]           74 files, 0 not fully passed    20876 checks passed
+[TOTAL]           80 files, 0 not fully passed    21043 checks passed
 ```
 
-`make test` runs the suite three times: with the default RV32IMC code, with
-`--no-rvc` (RV32IM) and with `--stress-regs`, a testing mode that allocates
+`make test` runs the suite five times: with the default RV32IMC code, with
+`--no-rvc` (RV32IM), with `--stress-regs`, a testing mode that allocates
 from very few registers so that many values spill or sit in the registers
-that calls overwrite.
+that calls overwrite, with `--long-branches`, which uses the long branch
+forms everywhere, and with `--work-size`, which compiles with the static
+allocator in one buffer, as on a device, and also checks that a buffer too
+small for a module fails cleanly with an out-of-memory error.
 
 `make test-bench` runs real programs: the 47 benchmark modules
 (`bench/esp32c3-idf/suites/modules/`), each compiled by wasmc in four modes

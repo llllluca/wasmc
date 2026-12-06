@@ -31,10 +31,9 @@
  * printed.
  *
  * %WASMC_OPT_NO_BOUNDS_CHECKS, %WASMC_OPT_NO_AUX_STACK_CHECK,
- * %WASMC_OPT_LONG_BRANCHES, %WASMC_OPT_NO_RVC, %WASMC_OPT_STRESS_REGS and
- * %WASMC_OPT_NO_FWD_CJUMPS change the generated code.
- * %WASMC_OPT_DUMP_IR, %WASMC_OPT_STATS and %WASMC_OPT_RVC_STATS are host
- * debugging aids: they work only in builds with -DIR_ENABLE_DUMP, and are
+ * %WASMC_OPT_LONG_BRANCHES, %WASMC_OPT_NO_RVC and %WASMC_OPT_STRESS_REGS
+ * change the generated code.
+ * %WASMC_OPT_DUMP_IR and %WASMC_OPT_STATS are host debugging aids: they work only in builds with -DIR_ENABLE_DUMP, and are
  * silently ignored in the others.
  */
 
@@ -60,9 +59,10 @@
 #define WASMC_OPT_DUMP_IR (1U << 3)
 
 /**
- * define WASMC_OPT_STATS - Print a table of the sizes of every function to
- * stdout: measured vs actual IR sizes, and the work memory it took
- * (-DIR_ENABLE_DUMP).
+ * define WASMC_OPT_STATS - Print to stdout a table of the sizes of every
+ * function, measured vs actual IR sizes and the work memory it took; then
+ * why instructions were not compressed: by kind and reason, and the
+ * registers that kept them 32-bit (-DIR_ENABLE_DUMP).
  */
 #define WASMC_OPT_STATS (1U << 4)
 
@@ -73,28 +73,12 @@
 #define WASMC_OPT_NO_RVC (1U << 5)
 
 /**
- * define WASMC_OPT_RVC_STATS - Print to stdout why instructions were not
- * compressed: by kind and reason, and the registers that kept them 32-bit
- * (-DIR_ENABLE_DUMP).
- */
-#define WASMC_OPT_RVC_STATS (1U << 6)
-
-/**
  * define WASMC_OPT_STRESS_REGS - Allocate from very few registers, the a0-a5
  * pairs swapped (testing): many spills, many values in the registers that
  * the calls and some sequences overwrite, and 64-bit results in a1:a0.
  * Correct but slower code.
  */
 #define WASMC_OPT_STRESS_REGS (1U << 7)
-
-/**
- * define WASMC_OPT_NO_FWD_CJUMPS - Compress only the jumps and branches to
- * targets already emitted (testing, diagnostics). The forward ones rely on
- * the sizing pass being an upper bound of the real one; should a change
- * ever break that, a function would fail with %WASMC_ERR_CODE_TOO_LARGE
- * (never compile wrong), and this option tells whether that is the cause.
- */
-#define WASMC_OPT_NO_FWD_CJUMPS (1U << 8)
 
 /**
  * typedef wasmc_resize_fn - One region of a struct wasmc_allocator.

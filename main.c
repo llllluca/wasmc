@@ -32,38 +32,36 @@
 static void print_usage(FILE *stream)
 {
     static const char *usage =
-        "Usage: wasmc <option(s)> path/to/file.wasm\n"
+        "Usage: wasmc [options] path/to/file.wasm\n"
         "Compile a WASM module to a WAMR AOT file with RV32IMC code.\n"
-        "Options are:\n\n"
+        "\n"
+        "Options:\n"
         "  -h, --help             Display this information.\n"
         "  -o <file>              Place the output into <file> (default "
         "a.aot).\n"
-        "  --no-bounds-checks     Do not check linear memory accesses.\n"
-        "  --no-aux-stack-check   Do not check the __stack_pointer "
-        "global.\n"
-        "  --long-branches        Always use the long branch forms "
-        "(testing).\n"
-        "  --no-fwd-cjumps        Compress only backward jumps "
-        "(testing).\n"
-        "  --stress-regs          Allocate from very few registers "
-        "(testing).\n"
         "  --no-rvc               No compressed instructions (RV32IM, "
         "for cores\n"
         "                         without the C extension).\n"
-        "  --rvc-stats            Print why instructions were not "
-        "compressed\n"
-        "                         (builds with -DIR_ENABLE_DUMP).\n"
+        "  --no-bounds-checks     Do not check linear memory accesses.\n"
+        "  --no-aux-stack-check   Do not check the __stack_pointer "
+        "global.\n"
+        "  --work-size <bytes>    Compile in one fixed buffer of that "
+        "size,\n"
+        "                         as on a device (default: the heap).\n"
+        "\n"
+        "Diagnostics:\n"
         "  --dump-ir              Dump the IR of every function to "
         "stdout.\n"
-        "  --stats                Print the memory the compilation took\n"
-        "                         (and, in builds with -DIR_ENABLE_DUMP,\n"
-        "                         measured vs actual IR sizes per "
-        "function).\n"
-        "  --work-size <bytes>    Compile in one buffer of that size, "
-        "work\n"
-        "                         memory and AOT file, as on a device; by\n"
-        "                         default the memory comes from the "
-        "heap.\n";
+        "  --stats                Print the memory the compilation took;\n"
+        "                         in builds with -DIR_ENABLE_DUMP also "
+        "the\n"
+        "                         IR sizes per function and why "
+        "instructions\n"
+        "                         were not compressed.\n"
+        "\n"
+        "Testing:\n"
+        "  --long-branches        Always use the long branch forms.\n"
+        "  --stress-regs          Allocate from very few registers.\n";
     fprintf(stream, "%s\n", usage);
 }
 
@@ -123,8 +121,6 @@ static int parse_args(int argc, char **argv, cli_args *args)
         OPT_LONG_BR,
         OPT_NO_RVC,
         OPT_STRESS_REGS,
-        OPT_NO_FWD_CJUMPS,
-        OPT_RVC_STATS,
         OPT_DUMP_IR,
         OPT_STATS,
         OPT_WORK_SIZE
@@ -136,8 +132,6 @@ static int parse_args(int argc, char **argv, cli_args *args)
         { "long-branches", no_argument, NULL, OPT_LONG_BR },
         { "no-rvc", no_argument, NULL, OPT_NO_RVC },
         { "stress-regs", no_argument, NULL, OPT_STRESS_REGS },
-        { "no-fwd-cjumps", no_argument, NULL, OPT_NO_FWD_CJUMPS },
-        { "rvc-stats", no_argument, NULL, OPT_RVC_STATS },
         { "dump-ir", no_argument, NULL, OPT_DUMP_IR },
         { "stats", no_argument, NULL, OPT_STATS },
         { "work-size", required_argument, NULL, OPT_WORK_SIZE },
@@ -166,12 +160,6 @@ static int parse_args(int argc, char **argv, cli_args *args)
             break;
         case OPT_STRESS_REGS:
             args->flags |= WASMC_OPT_STRESS_REGS;
-            break;
-        case OPT_NO_FWD_CJUMPS:
-            args->flags |= WASMC_OPT_NO_FWD_CJUMPS;
-            break;
-        case OPT_RVC_STATS:
-            args->flags |= WASMC_OPT_RVC_STATS;
             break;
         case OPT_DUMP_IR:
             args->flags |= WASMC_OPT_DUMP_IR;
@@ -309,9 +297,17 @@ static bool write_aot(const char *path, const uint8_t *buf, uint32_t size)
  */
 static void print_stats(const wasmc_result *res)
 {
-    printf("\nmemory (bytes)\n");
-    printf("  work, peak    %10u\n", res->work_peak);
-    printf("  AOT file      %10u\n", res->out_size);
+    enum { TITLE_WIDTH = 80 }; /* as the other --stats sections */
+    static const char title[] = "== Memory ";
+    static const char bar[] = "================================================"
+                              "================================";
+    printf("\n%s%.*s\n\n", title, TITLE_WIDTH - (int)(sizeof title - 1), bar);
+    printf("  work memory, peak  most compiler memory in use at once,\n"
+           "                     over the whole module\n");
+    printf("  AOT file           size of the output, which the device\n"
+           "                     needs on top of the work memory\n\n");
+    printf("  work memory, peak  %8u bytes\n", res->work_peak);
+    printf("  AOT file           %8u bytes\n", res->out_size);
 }
 
 /**

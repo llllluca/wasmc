@@ -16,6 +16,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 /* which fields of an instruction are registers */
 typedef struct {
@@ -208,44 +209,55 @@ static const char *const reg_names[RVC_STATS_NREGS] = {
     "s6",   "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6",
 };
 
+/* a count, "." for zero so that the others stand out */
+static void print_count(uint32_t n, int width)
+{
+    if (n) {
+        printf(" %*u", width, n);
+    } else {
+        printf(" %*s", width, ".");
+    }
+}
+
+/* part as a percentage of whole, rounded */
+static unsigned percent(uint32_t part, uint32_t whole)
+{
+    enum { PERCENT = 100 };
+    return whole ? (unsigned)(((uint64_t)PERCENT * part + whole / 2U) / whole) :
+                   0U;
+}
+
+/* widths of the columns of the table by instruction */
+enum {
+    RVC_W_COMPRESSED = 6,
+    RVC_W_REASON = 8,
+};
+
 static void print_row(const char *name, const uint32_t *cnt)
 {
     uint32_t total = 0;
     for (unsigned out = 0; out < RVC_O__COUNT; out++) {
         total += cnt[out];
     }
-    printf("  %-8s %8u", name, total);
-    for (unsigned out = 0; out < RVC_O__COUNT; out++) {
-        printf(" %10u", cnt[out]);
+    printf("    %-7s %6u", name, total);
+    print_count(cnt[RVC_O_COMPRESSED], RVC_W_COMPRESSED);
+    printf(" %3u%%", percent(cnt[RVC_O_COMPRESSED], total));
+    for (unsigned out = RVC_O_REGS; out < RVC_O__COUNT; out++) {
+        print_count(cnt[out], RVC_W_REASON);
     }
     printf("\n");
 }
 
-void rvc_stats_print(const rvc_stats *stats)
-{
-    uint32_t sum[RVC_O__COUNT] = { 0 };
-    printf("\nRVC: instructions offered for compression\n");
-    printf("  %-8s %8s %10s %10s %10s %10s %10s\n", "kind", "total",
-           "compressed", "regs", "rd!=rs1", "imm/x0", "no form");
-    for (unsigned kind = 0; kind < RVC_K__COUNT; kind++) {
-        uint32_t any = 0;
-        for (unsigned out = 0; out < RVC_O__COUNT; out++) {
-            any |= stats->count[kind][out];
-            sum[out] += stats->count[kind][out];
-        }
-        if (any) {
-            print_row(kind_names[kind], stats->count[kind]);
-        }
-    }
-    print_row("all", sum);
-    printf("  fixed 32-bit (jal, branches, call pairs, jump tables): %u\n",
-           stats->fixed);
-    printf("  bytes to gain: regs %u, rd!=rs1 %u\n", 2U * sum[RVC_O_REGS],
-           2U * sum[RVC_O_TWO_ADDR]);
+/* the registers outside x8..x15 of the "regs" misses, most frequent
+ * first, in rows of RVC_STATS_REG_COLS */
+enum { RVC_STATS_REG_COLS = 4 };
 
-    printf("\nRVC: registers outside x8..x15 in the \"regs\" misses\n");
+static void print_blockers(const rvc_stats *stats, uint32_t nregs)
+{
+    printf("\n  registers outside x8..x15 in the %u \"regs\" misses\n", nregs);
     bool printed[RVC_STATS_NREGS] = { false };
-    for (;;) { /* most frequent first */
+    unsigned col = 0;
+    for (;;) {
         unsigned best = RVC_STATS_NREGS;
         for (unsigned reg = 0; reg < RVC_STATS_NREGS; reg++) {
             if (!printed[reg] && stats->blocker[reg] &&
@@ -258,9 +270,93 @@ void rvc_stats_print(const rvc_stats *stats)
             break;
         }
         printed[best] = true;
-        printf("  %-4s (x%-2u) %8u\n", reg_names[best], best,
-               stats->blocker[best]);
+        char name[sizeof "zero (x31)"];
+        snprintf(name, sizeof name, "%s (x%u)", reg_names[best], best);
+        printf("    %-9s %4u", name, stats->blocker[best]);
+        if (++col == RVC_STATS_REG_COLS) {
+            printf("\n");
+            col = 0;
+        }
     }
+    if (col) {
+        printf("\n");
+    }
+}
+
+/* one reason a candidate was not compressed: its tag (the column of the
+ * table by instruction), what it means, how many, and the bytes a 16-bit
+ * form would save */
+static void print_reason(const char *tag, const char *what, uint32_t n,
+                         bool gain)
+{
+    printf("    %-8s %-38s %6u", tag, what, n);
+    if (gain && n) {
+        printf(" %18u\n", 2U * n);
+    } else {
+        printf(" %18s\n", "-");
+    }
+}
+
+/* --stats: a section title, "== Title =====...", 80 columns wide */
+static void print_title(const char *title)
+{
+    static const char bar[] = "================================================"
+                              "================================";
+    const int pad = 80 - 4 - (int)strlen(title);
+    printf("== %s %.*s\n\n", title, pad > 0 ? pad : 0, bar);
+}
+
+void rvc_stats_print(const rvc_stats *stats)
+{
+    uint32_t sum[RVC_O__COUNT] = { 0 };
+    uint32_t total = 0;
+    for (unsigned kind = 0; kind < RVC_K__COUNT; kind++) {
+        for (unsigned out = 0; out < RVC_O__COUNT; out++) {
+            sum[out] += stats->count[kind][out];
+            total += stats->count[kind][out];
+        }
+    }
+    const uint32_t comp = sum[RVC_O_COMPRESSED];
+    printf("\n");
+    print_title("RVC compression (16-bit instructions, C extension)");
+    if (!total) {
+        printf("  off (--no-rvc)\n");
+        return;
+    }
+    printf("  %6u  candidates for a 16-bit form\n", total);
+    printf("  %6u    compressed (%u%%), %u bytes saved\n", comp,
+           percent(comp, total), 2U * comp);
+    printf("  %6u    not compressed, see below\n", total - comp);
+    printf("  %6u  always 32-bit: jal, branches, call pairs, jump tables\n",
+           stats->fixed);
+
+    printf("\n  %-49s %6s %18s\n", "why not compressed", "insns",
+           "could save (bytes)");
+    print_reason("regs", "uses a register outside x8..x15", sum[RVC_O_REGS],
+                 true);
+    print_reason("rd!=rs1", "16-bit form needs rd == rs1", sum[RVC_O_TWO_ADDR],
+                 true);
+    print_reason("imm/x0", "immediate too large, x0, or a HINT", sum[RVC_O_IMM],
+                 false);
+    print_reason("no form", "no 16-bit form (mul, sltu, lbu...)",
+                 sum[RVC_O_NO_FORM], false);
+    if (sum[RVC_O_REGS]) {
+        print_blockers(stats, sum[RVC_O_REGS]);
+    }
+
+    printf("\n  by instruction\n");
+    printf("    %-7s %6s %11s %8s %8s %8s %8s\n", "", "total", "compressed",
+           "regs", "rd!=rs1", "imm/x0", "no form");
+    for (unsigned kind = 0; kind < RVC_K__COUNT; kind++) {
+        uint32_t any = 0;
+        for (unsigned out = 0; out < RVC_O__COUNT; out++) {
+            any |= stats->count[kind][out];
+        }
+        if (any) {
+            print_row(kind_names[kind], stats->count[kind]);
+        }
+    }
+    print_row("all", sum);
 }
 
 #endif /* IR_ENABLE_DUMP */

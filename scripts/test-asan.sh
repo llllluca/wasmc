@@ -9,7 +9,9 @@ usage: $(basename "$0") DIR
 Compile every spec-test module (tests/*.wast, via wast2json into DIR/tests)
 and every benchmark module (bench/esp32c3-idf/suites/modules/*/*.wasm) with
 DIR/wasmc, usually an ASan + UBSan or a gcov build, in four code modes:
-default (RV32IMC), --no-rvc, --stress-regs and --long-branches. Fails on a
+default (RV32IMC), --no-rvc, --stress-regs and --long-branches; then once
+more with the static allocator in one buffer of exactly --work-size bytes,
+so that ASan sees any access past its end. Fails on a
 crash or a sanitizer report, or if a benchmark module does not compile; a
 spec-test module that wasmc rejects is fine. The output has the format of
 run_tests (make test), in color when stdout is a terminal.
@@ -172,6 +174,10 @@ run_mode() {
     [ $bad_files -eq 0 ]
 }
 
+# the buffer of the --work-size run: room for any module here (the largest
+# benchmark takes about 128 KiB)
+work_size=1048576
+
 status=0
 if ! run_mode ""; then
     status=1
@@ -186,6 +192,10 @@ if ! run_mode --stress-regs; then
 fi
 echo "== again with the long branch forms everywhere (--long-branches) =="
 if ! run_mode --long-branches; then
+    status=1
+fi
+echo "== again with the static allocator in one buffer (--work-size $work_size) =="
+if ! run_mode "--work-size $work_size"; then
     status=1
 fi
 exit $status
